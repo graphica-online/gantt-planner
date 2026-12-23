@@ -23,6 +23,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class ApiTest {
     private static final String ANNA = "a".repeat(32);
     private static final String BORIS = "b".repeat(32);
+    private static final String VERA = "c".repeat(32);
     private static final String TASK = "{\"name\":\"A\",\"start\":\"2026-12-01\",\"duration\":3}";
 
     @Autowired
@@ -64,20 +65,20 @@ class ApiTest {
 
     @Test
     void metadataHistoryAndCopy() throws Exception {
-        send(ANNA, post("/api/projects"), "{\"name\":\"П\",\"description\":\"Описание\",\"color\":\"#FF0000\",\"icon\":\"Home02\"}")
+        send(VERA, post("/api/projects"), "{\"name\":\"П\",\"description\":\"Описание\",\"color\":\"#FF0000\",\"icon\":\"Home02\"}")
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.color").value("#FF0000"));
-        send(ANNA, post("/api/projects/1/tasks"),
+        send(VERA, post("/api/projects/1/tasks"),
                 "{\"name\":\"A\",\"start\":\"2026-12-01\",\"duration\":3,\"description\":\"Задача\",\"color\":\"#00FF00\",\"urls\":[\"https://example.com\"]}")
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.tasks[0].description").value("Задача"));
-        send(ANNA, patch("/api/projects/1/tasks/1"), "{\"description\":\"Новое\",\"urls\":[]}")
+        send(VERA, patch("/api/projects/1/tasks/1"), "{\"description\":\"Новое\",\"urls\":[]}")
                 .andExpect(jsonPath("$.tasks[0].description").value("Новое"));
-        send(ANNA, post("/api/projects/1/copy"), null)
+        send(VERA, post("/api/projects/1/copy"), null)
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.name").value("П (копия)"));
-        send(ANNA, post("/api/workspace/undo"), null)
+        send(VERA, post("/api/workspace/undo"), null)
                 .andExpect(jsonPath("$.projects.length()").value(1));
-        send(ANNA, post("/api/workspace/redo"), null)
+        send(VERA, post("/api/workspace/redo"), null)
                 .andExpect(jsonPath("$.projects.length()").value(2));
-        send(ANNA, get("/api/workspace"), null)
+        send(VERA, get("/api/workspace"), null)
                 .andExpect(jsonPath("$.persistent").value(false))
                 .andExpect(jsonPath("$.canRedo").value(false));
     }
