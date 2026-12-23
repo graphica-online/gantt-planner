@@ -449,10 +449,10 @@ public class Project {
         task.linkType = linkType;
         task.lag = lag;
         task.parentId = parentId;
-        task.description = description == null ? "" : description;
+        task.setDescription(description);
         task.setColor(color);
-        task.coverAssetId = coverAssetId;
-        task.coverCrops = coverCrops == null ? Crop.defaults() : new LinkedHashMap<>(coverCrops);
+        task.setCoverAssetId(coverAssetId);
+        task.setCoverCrops(coverCrops);
         task.setUrls(urls);
         tasks.put(id, task);
         nextId = Math.max(nextId, id + 1);
@@ -463,7 +463,7 @@ public class Project {
     }
 
     public void restoreUrl(int taskId, String url) {
-        task(taskId).urls.add(url);
+        task(taskId).addUrl(url);
     }
 
     /** Вызывается репозиторием после восстановления всех задач и связей. */

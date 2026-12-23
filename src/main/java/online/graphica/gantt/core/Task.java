@@ -130,6 +130,13 @@ public class Task {
         }
     }
 
+    /** Восстановление ссылки из хранилища без проверки пользовательского ввода. */
+    void addUrl(String url) {
+        if (url != null && !url.isBlank()) {
+            urls.add(url);
+        }
+    }
+
     /** Только для чтения: снаружи связи изменить нельзя. */
     public Set<Integer> getPredecessors() {
         return Collections.unmodifiableSet(predecessors);

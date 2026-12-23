@@ -1,7 +1,7 @@
 package online.graphica.gantt.web;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -20,13 +20,13 @@ import org.springframework.stereotype.Component;
 @Component
 class AssetService {
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
-    private final ObjectMapper mapper;
+    private final JsonMapper mapper;
     private final String baseUrl;
     private final String secretKey;
     private final String bucket;
     private final Map<Long, CachedUrl> signedUrls = new ConcurrentHashMap<>();
 
-    AssetService(ObjectMapper mapper, @Value("${supabase.url:}") String baseUrl,
+    AssetService(JsonMapper mapper, @Value("${supabase.url:}") String baseUrl,
                  @Value("${supabase.service-role-key:}") String secretKey,
                  @Value("${supabase.storage-bucket:gantt-private}") String bucket) {
         this.mapper = mapper;

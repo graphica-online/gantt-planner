@@ -1,7 +1,6 @@
 package online.graphica.gantt.web;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.ResultSet;
@@ -17,6 +16,7 @@ import online.graphica.gantt.core.Project;
 import org.postgresql.util.PGobject;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -28,10 +28,10 @@ class JdbcWorkspaceRepository extends WorkspaceStore implements AssetStore {
     private final TransactionTemplate transactions;
     private final WorkspaceCodec codec;
     private final AssetService assetService;
-    private final ObjectMapper mapper;
+    private final JsonMapper mapper;
 
     JdbcWorkspaceRepository(JdbcTemplate jdbc, TransactionTemplate transactions, WorkspaceCodec codec,
-                            AssetService assetService, ObjectMapper mapper) {
+                            AssetService assetService, JsonMapper mapper) {
         this.jdbc = jdbc;
         this.transactions = transactions;
         this.codec = codec;
@@ -166,7 +166,7 @@ class JdbcWorkspaceRepository extends WorkspaceStore implements AssetStore {
         long revision = number(ownerRow.get("current_revision")).longValue();
         workspace.revision(revision);
         Map<Integer, Project> projects = new LinkedHashMap<>();
-        jdbc.query("select * from projects where owner_id = ? order by position, id", rs -> {
+        jdbc.query("select * from projects where owner_id = ? order by position, id", (RowCallbackHandler) rs -> {
             Project project = new Project(rs.getString("name"));
             project.setDescription(rs.getString("description"));
             project.setWorkdaysOnly(rs.getBoolean("workdays_only"));
@@ -178,7 +178,7 @@ class JdbcWorkspaceRepository extends WorkspaceStore implements AssetStore {
             projects.put((int) rs.getLong("id"), project);
         }, owner);
         jdbc.query("select t.* from tasks t join projects p on p.id = t.project_id "
-                + "where p.owner_id = ? order by t.project_id, t.position, t.task_id", rs -> {
+                + "where p.owner_id = ? order by t.project_id, t.position, t.task_id", (RowCallbackHandler) rs -> {
             Project project = projects.get((int) rs.getLong("project_id"));
             project.restoreTask(rs.getInt("task_id"), rs.getString("name"), rs.getDate("chosen_start").toLocalDate(),
                     rs.getInt("duration"), rs.getInt("progress"), rs.getInt("progress_before_done"),
@@ -189,11 +189,11 @@ class JdbcWorkspaceRepository extends WorkspaceStore implements AssetStore {
         }, owner);
         jdbc.query("select d.project_id, d.task_id, d.predecessor_id from task_dependencies d "
                 + "join projects p on p.id = d.project_id where p.owner_id = ? order by d.project_id, d.task_id, d.position",
-                rs -> projects.get((int) rs.getLong("project_id")).restoreDependency(
+                (RowCallbackHandler) rs -> projects.get((int) rs.getLong("project_id")).restoreDependency(
                         rs.getInt("task_id"), rs.getInt("predecessor_id")), owner);
         jdbc.query("select u.project_id, u.task_id, u.url from task_urls u "
                 + "join projects p on p.id = u.project_id where p.owner_id = ? order by u.project_id, u.task_id, u.position",
-                rs -> projects.get((int) rs.getLong("project_id")).restoreUrl(rs.getInt("task_id"), rs.getString("url")), owner);
+                (RowCallbackHandler) rs -> projects.get((int) rs.getLong("project_id")).restoreUrl(rs.getInt("task_id"), rs.getString("url")), owner);
         projects.forEach((id, project) -> {
             project.finishRestore();
             workspace.projects().put(id, project);
@@ -296,7 +296,7 @@ class JdbcWorkspaceRepository extends WorkspaceStore implements AssetStore {
             object.setType("jsonb");
             object.setValue(mapper.writeValueAsString(value));
             return object;
-        } catch (JsonProcessingException | SQLException e) {
+        } catch (SQLException e) {
             throw new PlannerException("Не удалось подготовить данные для Postgres");
         }
     }
@@ -318,7 +318,7 @@ class JdbcWorkspaceRepository extends WorkspaceStore implements AssetStore {
         }
         try {
             return mapper.readValue(json, mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Crop.class));
-        } catch (JsonProcessingException e) {
+        } catch (RuntimeException e) {
             throw new PlannerException("Не удалось прочитать кадр обложки");
         }
     }

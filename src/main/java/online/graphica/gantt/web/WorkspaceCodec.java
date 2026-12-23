@@ -1,12 +1,12 @@
 package online.graphica.gantt.web;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import online.graphica.gantt.core.Crop;
 import online.graphica.gantt.core.LinkType;
+import online.graphica.gantt.core.PlannerException;
 import online.graphica.gantt.core.Project;
 import online.graphica.gantt.core.Task;
 import org.springframework.stereotype.Component;
@@ -14,9 +14,9 @@ import org.springframework.stereotype.Component;
 /** JSON-снимок для истории. Даты и готовность после восстановления считает Java Scheduler. */
 @Component
 class WorkspaceCodec {
-    private final ObjectMapper mapper;
+    private final JsonMapper mapper;
 
-    WorkspaceCodec(ObjectMapper mapper) {
+    WorkspaceCodec(JsonMapper mapper) {
         this.mapper = mapper;
     }
 
@@ -41,7 +41,7 @@ class WorkspaceCodec {
     String toJson(WorkspaceState state) {
         try {
             return mapper.writeValueAsString(state);
-        } catch (JsonProcessingException e) {
+        } catch (RuntimeException e) {
             throw new PlannerException("Не удалось сохранить историю проекта");
         }
     }
@@ -49,7 +49,7 @@ class WorkspaceCodec {
     Workspace fromJson(String json) {
         try {
             return fromState(mapper.readValue(json, WorkspaceState.class));
-        } catch (JsonProcessingException e) {
+        } catch (RuntimeException e) {
             throw new PlannerException("Не удалось восстановить историю проекта");
         }
     }
