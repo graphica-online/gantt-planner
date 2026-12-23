@@ -6,6 +6,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -15,6 +16,11 @@ public class Project {
     private String description = "";
     private boolean workdaysOnly;
     private int nextId = 1;
+    private String color = "#0066FF";
+    private String icon = "Flag01";
+    private Long coverAssetId;
+    private String coverUrl;             // временная ссылка, не сохраняется в истории
+    private Map<String, Crop> coverCrops = Crop.defaults();
     private final WorkCalendar calendar = new WorkCalendar();
     /* LinkedHashMap: быстрый поиск по номеру и сохранение порядка задач. */
     private final Map<Integer, Task> tasks = new LinkedHashMap<>();
@@ -43,9 +49,62 @@ public class Project {
     public String getDescription() { return description; }
     public boolean isWorkdaysOnly() { return workdaysOnly; }
     public WorkCalendar getCalendar() { return calendar; }
+    public String getColor() { return color; }
+    public String getIcon() { return icon; }
+    public Long getCoverAssetId() { return coverAssetId; }
+    public String getCoverUrl() { return coverUrl; }
+    public Map<String, Crop> getCoverCrops() { return new LinkedHashMap<>(coverCrops); }
+    public int getNextId() { return nextId; }
+
+    public void setColor(String color) {
+        if (color == null || !color.matches("#[0-9A-Fa-f]{6}")) {
+            throw new PlannerException("Цвет должен быть в виде #RRGGBB");
+        }
+        this.color = color.toUpperCase();
+    }
+
+    public void setIcon(String icon) {
+        if (icon == null || icon.isBlank() || icon.length() > 80) {
+            throw new PlannerException("У значка проекта должно быть имя");
+        }
+        this.icon = icon.trim();
+    }
+
+    public void setCoverAssetId(Long coverAssetId) {
+        this.coverAssetId = coverAssetId;
+        this.coverUrl = null;
+    }
+    public void setCoverUrl(String coverUrl) { this.coverUrl = coverUrl; }
+
+    public void setCoverCrops(Map<String, Crop> coverCrops) {
+        this.coverCrops = coverCrops == null ? Crop.defaults() : new LinkedHashMap<>(coverCrops);
+    }
+
+    public void setNextId(int nextId) {
+        this.nextId = Math.max(1, nextId);
+    }
 
     public List<Task> getTasks() {
         return new ArrayList<>(tasks.values());
+    }
+
+    /** Полная копия для нового проекта: связи и номера задач остаются внутри копии. */
+    public Project copy() {
+        Project copy = new Project(name);
+        copy.description = description;
+        copy.workdaysOnly = workdaysOnly;
+        copy.nextId = nextId;
+        copy.color = color;
+        copy.icon = icon;
+        copy.coverAssetId = coverAssetId;
+        copy.coverUrl = coverUrl;
+        copy.coverCrops = new LinkedHashMap<>(coverCrops);
+        for (Task task : tasks.values()) {
+            Task clone = new Task(task);
+            copy.tasks.put(clone.getId(), clone);
+        }
+        copy.recalculate();
+        return copy;
     }
 
     public Task task(int id) {
@@ -69,10 +128,50 @@ public class Project {
     // ---------- задачи ----------
 
     public Task addTask(String name, LocalDate start, int duration) {
+        return addTask(name, start, duration, null, null);
+    }
+
+    /**
+     * Добавляет задачу после afterId (или в конец) и, при необходимости, в этап.
+     * Порядок важен для интерфейса: новая следующая задача появляется рядом с исходной.
+     */
+    public Task addTask(String name, LocalDate start, int duration, Integer afterId, Integer parentId) {
         checkDuration(duration);
         checkDate(start);
+        if (name == null || name.isBlank()) {
+            throw new PlannerException("У задачи должно быть название");
+        }
+        Task parent = null;
+        if (parentId != null) {
+            parent = task(parentId);
+            if (parent.parentId != null) {
+                throw new PlannerException("Подзадача может быть только первого уровня");
+            }
+        }
+        if (afterId != null) {
+            Task after = task(afterId);
+            if (!Objects.equals(after.parentId, parentId)) {
+                throw new PlannerException("Новая задача должна быть в том же уровне, что и исходная");
+            }
+        }
         Task task = new Task(nextId++, name, start, duration);
-        tasks.put(task.getId(), task);
+        task.parentId = parentId;
+        if (parent != null && parent.linkType != LinkType.DATE) {
+            detach(parent);
+        }
+        if (afterId == null) {
+            tasks.put(task.getId(), task);
+        } else {
+            Map<Integer, Task> ordered = new LinkedHashMap<>();
+            for (var entry : tasks.entrySet()) {
+                ordered.put(entry.getKey(), entry.getValue());
+                if (entry.getKey().equals(afterId)) {
+                    ordered.put(task.getId(), task);
+                }
+            }
+            tasks.clear();
+            tasks.putAll(ordered);
+        }
         recalculate();
         return task;
     }
@@ -128,6 +227,15 @@ public class Project {
         return accepted;
     }
 
+    public void setLag(int id, int lag) {
+        Task task = leaf(id);
+        if (task.linkType == LinkType.AFTER && lag < 0) {
+            throw new PlannerException("Для связи «после» отступ не может быть отрицательным");
+        }
+        task.lag = lag;
+        recalculate();
+    }
+
     public void setProgress(int id, int progress) {
         if (progress < 0 || progress > 100) {
             throw new PlannerException("Готовность — от 0 до 100 процентов");
@@ -180,6 +288,57 @@ public class Project {
     public void unlink(int id, int before) {
         dropLink(task(id), before);
         recalculate();
+    }
+
+    /** Заменяет все связи задачи одной операцией (нужно для панели задачи и истории). */
+    public void replaceLinks(int id, LinkType type, List<Integer> predecessors,
+                             LocalDate date, Integer lag) {
+        leaf(id);
+        if (date != null) {
+            checkDate(date);
+        }
+        if (type == LinkType.DATE) {
+            detach(task(id));
+            if (date != null) {
+                checkDate(date);
+                task(id).chosenStart = date;
+            }
+            recalculate();
+            return;
+        }
+        if (predecessors == null || predecessors.isEmpty()) {
+            throw new PlannerException("Выберите задачу для связи");
+        }
+        if (type == LinkType.AFTER && lag != null && lag < 0) {
+            throw new PlannerException("Для связи «после» отступ не может быть отрицательным");
+        }
+        if (type == LinkType.WITH && predecessors.size() != 1) {
+            throw new PlannerException("Для параллельной связи нужна одна задача");
+        }
+        for (int before : predecessors) {
+            checkLink(id, before);
+        }
+        detach(task(id));
+        if (type == LinkType.AFTER) {
+            for (int before : predecessors) {
+                linkAfter(id, before);
+            }
+        } else {
+            linkParallel(id, predecessors.get(0));
+        }
+        if (date != null) {
+            setStartDate(id, date);
+        }
+        if (lag != null) {
+            setLag(id, lag);
+        }
+    }
+
+    /** Дата, с которой Java предлагает начать новую связанную задачу. */
+    public LocalDate suggestedStart(LinkType type, int other) {
+        Task task = task(other);
+        LocalDate date = type == LinkType.WITH ? task.start : task.end.plusDays(1);
+        return calendar.firstWorkday(date, workdaysOnly);
     }
 
     private Task checkLink(int id, int other) {
@@ -269,6 +428,46 @@ public class Project {
 
     public void removeFromStage(int id) {
         task(id).parentId = null;
+        recalculate();
+    }
+
+    // ---------- восстановление из хранилища ----------
+
+    /** Осторожно: метод для репозитория, пользовательские действия идут через проверенные методы выше. */
+    public void restoreTask(int id, String name, LocalDate chosenStart, int duration, int progress,
+                            int progressBeforeDone, LinkType linkType, int lag, Integer parentId,
+                            String description, String color, Long coverAssetId,
+                            Map<String, Crop> coverCrops, List<String> urls) {
+        if (tasks.containsKey(id)) {
+            throw new PlannerException("В проекте уже есть задача с таким номером");
+        }
+        checkDuration(duration);
+        checkDate(chosenStart);
+        Task task = new Task(id, name, chosenStart, duration);
+        task.progress = progress;
+        task.progressBeforeDone = progressBeforeDone;
+        task.linkType = linkType;
+        task.lag = lag;
+        task.parentId = parentId;
+        task.description = description == null ? "" : description;
+        task.setColor(color);
+        task.coverAssetId = coverAssetId;
+        task.coverCrops = coverCrops == null ? Crop.defaults() : new LinkedHashMap<>(coverCrops);
+        task.setUrls(urls);
+        tasks.put(id, task);
+        nextId = Math.max(nextId, id + 1);
+    }
+
+    public void restoreDependency(int taskId, int predecessorId) {
+        task(taskId).predecessors.add(predecessorId);
+    }
+
+    public void restoreUrl(int taskId, String url) {
+        task(taskId).urls.add(url);
+    }
+
+    /** Вызывается репозиторием после восстановления всех задач и связей. */
+    public void finishRestore() {
         recalculate();
     }
 

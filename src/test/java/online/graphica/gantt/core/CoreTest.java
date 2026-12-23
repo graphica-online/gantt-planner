@@ -111,6 +111,28 @@ class CoreTest {
         check("связь убрана", p.task(after).getLinkType() == LinkType.DATE);
     }
 
+    @Test
+    void copyAndOrder() {
+        Project p = new Project("Исходный");
+        p.setDescription("Описание проекта");
+        p.setColor("#FF0000");
+        int a = p.addTask("A", d("2026-12-01"), 3).getId();
+        int b = p.addTask("B", d("2026-12-01"), 2).getId();
+        p.linkAfter(b, a);
+        p.task(a).setDescription("Описание задачи");
+        p.task(a).setUrls(List.of("https://example.com"));
+        p.task(a).setColor("#00FF00");
+        int c = p.addTask("C", d("2026-12-02"), 1, a, null).getId();
+        check("порядок после A", p.numbered().keySet().toString().equals("[1, 2, 3]"));
+        Project copy = p.copy();
+        check("копия названия", copy.getName().equals("Исходный"));
+        check("копия описания", copy.getDescription().equals("Описание проекта"));
+        check("копия цвета", copy.getColor().equals("#FF0000"));
+        check("копия ссылок", copy.task(a).getUrls().equals(List.of("https://example.com")));
+        check("копия связей", copy.task(b).getPredecessors().contains(a));
+        check("копия не меняет исходник", p.getTasks().size() == 3 && c == 3);
+    }
+
     /* Много случайных действий: ядро должно либо выполнить, либо отказать, но не сломаться. */
     @Test
     void randomActions() {

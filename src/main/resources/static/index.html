@@ -224,32 +224,26 @@ const BASE='01-01 01-02 01-03 01-04 01-05 01-06 01-07 01-08 02-23 03-08 05-01 05
 const WORKING_SAT=['2027-02-20'];
 const holCache={};
 function isHoliday(n){const d=iso(n),y=d.slice(0,4);
+  if(serverMode&&!holCache[y]){holCache[y]=new Set();ensureHolidayYear(y)}
   holCache[y]??=new Set((HOL[y]||BASE).split(' '));return holCache[y].has(d.slice(5))}
 const isWeekend=n=>{const w=new Date(n*DAY).getUTCDay();return (w===0||w===6)&&!WORKING_SAT.includes(iso(n))};
-const isOff=n=>isWeekend(n)||isHoliday(n);
-const nextWork=n=>{while(isOff(n))n++;return n};
-function endOf(s,dur,work){if(!work)return s+dur-1;let n=s;for(let left=dur-1;left>0;){n++;if(!isOff(n))left--}return n}
-function countDays(a,b,work){if(b<a)return 1;if(!work)return b-a+1;let c=0;for(let n=a;n<=b;n++)if(!isOff(n))c++;return Math.max(1,c)}
+
 
 /* ---------- Данные ---------- */
 let uid=100;
 /* mode: 'date' = с даты, 'after' = после задач из deps, 'with' = вместе с deps[0].
    lag = отступ в днях от связи. parent = номер этапа, если это подзадача. */
-const T=(id,name,off,dur,done,color,mode='date',deps=[],parent=null)=>({id,name,start:TODAY+off,dur,done,color:typeof color==='number'?COLORS[color]:color,mode,deps,lag:0,parent,open:true,desc:'',links:[],cover:null});
-let projects=[
- {id:1,name:'Экзамен по Java',desc:'Диаграмма Ганта: ядро на Java и веб-интерфейс.',color:COLORS[0],icon:'BookOpen01',work:false,tasks:[
-  T(1,'Идея и требования',-6,3,100,0),T(2,'Дизайн интерфейса',0,4,60,1,'after',[1]),T(3,'Разработка',0,1,0,0),
-  T(8,'Ядро: задачи и даты',0,6,20,0,'with',[2],3),T(4,'Сервер Spring Boot',0,4,0,2,'after',[8],3),T(5,'Интерфейс на React',0,5,0,1,'after',[2],3),
-  T(6,'Сборка и проверка',0,3,0,0,'after',[3]),T(7,'Подготовка к защите',0,3,0,3,'after',[6])]},
- {id:2,name:'Переезд',color:COLORS[2],icon:'Home02',work:true,tasks:[T(11,'Поиск квартиры',-2,8,30,2),T(13,'Сбор вещей',3,6,0,5),T(12,'Договор',0,2,0,3,'after',[11]),T(14,'Переезд',0,1,0,4,'after',[12,13])]},
- {id:3,name:'Личный сайт',color:COLORS[1],icon:'Globe01',work:false,tasks:[T(21,'Тексты',1,5,0,1),T(22,'Макет',0,6,0,4,'with',[21]),T(23,'Вёрстка',0,7,0,0,'after',[21,22]),T(24,'Запуск',0,1,0,2,'after',[23])]}
-];
+let projects=[];
 let settings={theme:'light',holidays:true,workDefault:false};
-const KEY='gantt-proto-v5';
-try{const s=JSON.parse(localStorage.getItem(KEY)||localStorage.getItem('gantt-proto-v4'));if(s){projects=s.projects;uid=s.uid;settings=s.settings;
-  const fix=c=>typeof c==='number'?COLORS[c]:OLD_COLORS.includes(c)?COLORS[OLD_COLORS.indexOf(c)]:c;
-  projects.forEach(p=>{p.color=fix(p.color);p.tasks.forEach(t=>t.color=fix(t.color))})}}catch(e){}
 let view=1, sel=null, zoom='day', target=null, modal=null, fresh=null;
+let serverMode=false, serverRevision=0, serverCanUndo=false, serverCanRedo=false, serverDraft=null;
+const OWNER_KEY='gantt-owner-key-v1', serverTimers=new Map(), holidayRequests=new Set();
+let ownerKey='';
+try{ownerKey=localStorage.getItem(OWNER_KEY)||''}catch(e){}
+if(!ownerKey){
+  ownerKey=window.crypto?.randomUUID?window.crypto.randomUUID():Array.from({length:36},(_,i)=>i===8||i===13||i===18||i===23?'-':'abcdef0123456789'[Math.floor(Math.random()*16)]).join('');
+  try{localStorage.setItem(OWNER_KEY,ownerKey)}catch(e){}
+}
 const W={day:40,week:18,month:7}, ROW=52;
 const proj=()=>projects.find(p=>p.id===view);
 const byId=id=>projects.find(p=>p.id===id);
@@ -259,33 +253,9 @@ const isStage=(t,p=proj())=>p.tasks.some(x=>x.parent===t.id);
 const linked=t=>t.mode!=='date'&&t.deps.length>0;
 
 /* ---------- Планирование (в приложении это будет Java-ядро) ---------- */
-/* сдвиг на lag дней и обратный расчёт: сколько дней между опорной и выбранной датой */
-function shift(base,lag,work){
-  if(!work)return base+lag;
-  let n=nextWork(base);
-  for(let k=lag;k>0;){n++;if(!isOff(n))k--}
-  for(let k=lag;k<0;){n--;if(!isOff(n))k++}
-  return n;
-}
-function diff(base,date,work){
-  if(!work)return date-base;
-  const a=nextWork(base),b=nextWork(date);let c=0;
-  for(let n=Math.min(a,b);n<Math.max(a,b);n++)if(!isOff(n+1))c++;
-  return b<a?-c:c;
-}
-const baseOf=(mode,pre)=>mode==='after'?Math.max(...pre.map(x=>x.e+1)):pre[0].s;
+
 function schedule(p){
-  const by=new Map(p.tasks.map(t=>[t.id,t])), seen=new Set();
-  const visit=t=>{if(seen.has(t.id))return;seen.add(t.id);
-    const sub=kids(t.id,p);
-    if(sub.length){ /* этап: сроки и готовность складываются из подзадач */
-      sub.forEach(visit);
-      t.s=t.start=Math.min(...sub.map(x=>x.s));t.e=Math.max(...sub.map(x=>x.e));t.dur=countDays(t.s,t.e,p.work);
-      t.done=Math.round(sub.reduce((a,x)=>a+x.done*x.dur,0)/sub.reduce((a,x)=>a+x.dur,0));return}
-    const pre=linked(t)?t.deps.map(i=>by.get(i)).filter(Boolean):[];pre.forEach(visit);
-    t.s=pre.length?shift(baseOf(t.mode,pre),t.lag,p.work):p.work?nextWork(t.start):t.start;
-    t.e=endOf(t.s,t.dur,p.work)};
-  p.tasks.forEach(visit);
+  return;
 }
 /* Защита от замкнутого круга: задача зависит от своих связей, этап — от своих подзадач */
 function dependsOn(a,b){
@@ -294,15 +264,8 @@ function dependsOn(a,b){
 }
 const canLink=(from,to)=>from!==to&&!isStage(task(to))&&!dependsOn(from,to);
 const canNest=(t,P)=>P.id!==t.id&&!P.parent&&!isStage(t)&&!dependsOn(t.id,P.id);
-function unlink(t,id){t.deps=t.deps.filter(d=>d!==id);if(!t.deps.length){t.mode='date';t.start=t.s;t.lag=0}}
-function detach(P){if(P.deps.length){P.deps=[];P.mode='date';P.lag=0;toast(`«${P.name}» стала этапом: её сроки теперь складываются из подзадач`)}}
-/* Ручная дата начала: у связанной задачи меняется отступ, связь остаётся */
-function setStart(t,n){
-  if(!linked(t)){t.start=n;return true}
-  const lag=diff(baseOf(t.mode,t.deps.map(task)),n,proj().work);
-  t.lag=t.mode==='after'?Math.max(0,lag):lag;
-  return t.lag===lag;
-}
+
+
 /* Порядок и номера: 1, 2, 2.1 */
 function ordered(p,visibleOnly=true){
   const out=[];
@@ -310,43 +273,17 @@ function ordered(p,visibleOnly=true){
     if(t.open||!visibleOnly)kids(t.id,p).forEach((c,j)=>out.push({t:c,num:`${i+1}.${j+1}`,level:1}))});
   return out;
 }
-/* ---------- История: отмена и повтор ---------- */
-let past=[], future=[], present=null, mergeKey=null, lastKey=null, dragging=false, toastAt=0;
-const snap=()=>JSON.stringify(projects,(k,v)=>k==='s'||k==='e'||k==='open'?undefined:v);
-function record(){
-  if(dragging)return;              /* перетаскивание записывается одним шагом */
-  const now=snap();
-  if(present!==null&&now!==present){
-    if(!mergeKey||mergeKey!==lastKey){past.push(present);if(past.length>100)past.shift()} /* набор текста — тоже один шаг */
-    future=[];lastKey=mergeKey;
-    if(Date.now()-toastAt>100&&$('toast').querySelector('button'))$('toast').style.display='none';
-  }
-  present=now;histButtons();
-}
+/* ---------- История: отмена и повтор (только серверная) ---------- */
+let dragging=false, toastAt=0;
+function record(){}
 function histButtons(){
-  document.querySelectorAll('[data-hist]').forEach(b=>b.disabled=!(b.dataset.hist==='undo'?past:future).length);
+  document.querySelectorAll('[data-hist]').forEach(b=>b.disabled=!(b.dataset.hist==='undo'?serverCanUndo:serverCanRedo));
 }
-function travel(dir){
-  const from=dir==='undo'?past:future,to=dir==='undo'?future:past;if(!from.length)return;
-  const open=new Map(projects.flatMap(p=>p.tasks.map(t=>[t.id,t.open])));
-  const before=JSON.parse(present);to.push(present);present=from.pop();lastKey=null;
-  projects=JSON.parse(present);
-  projects.forEach(p=>p.tasks.forEach(t=>t.open=open.get(t.id)??true));
-  /* показываем проект, в котором что-то поменялось */
-  const changed=projects.find(p=>JSON.stringify(p,(k,v)=>k==='open'?undefined:v)!==JSON.stringify(before.find(q=>q.id===p.id)));
-  if(changed&&view!==0)view=changed.id; else if(changed&&!before.some(q=>q.id===changed.id))view=changed.id;
-  projects.forEach(schedule);
-  if(view&&!proj())view=0;
-  if(sel&&!task(sel))sel=null;
-  fresh=null;modal=null;renderModal();$('toast').style.display='none';all();
-}
-const histHtml=()=>`<span class="hist"><button class="btn" data-hist="undo" title="Отменить (Ctrl+Z)" aria-label="Отменить">${ic('_Undo')}</button><button class="btn" data-hist="redo" title="Повторить (Ctrl+Shift+Z)" aria-label="Повторить">${ic('_Redo')}</button></span>`;
-for(const type of ['click','change','pointerdown','keydown'])document.addEventListener(type,()=>mergeKey=null,true);
-document.addEventListener('input',e=>mergeKey=(e.target.id||e.target.dataset.custom)+'|'+view+'|'+sel,true);
+function travel(dir){serverTravel(dir)}
+const histHtml=()=>{const undo=serverCanUndo,redo=serverCanRedo;return `<span class="hist"><button class="btn" data-hist="undo" title="Отменить (Ctrl+Z)" aria-label="Отменить" ${undo?'':'disabled'}>${ic('_Undo')}</button><button class="btn" data-hist="redo" title="Повторить (Ctrl+Shift+Z)" aria-label="Повторить" ${redo?'':'disabled'}>${ic('_Redo')}</button></span>`};
 
 let warned=false;
-function save(){record();try{localStorage.setItem(KEY,JSON.stringify({projects,uid,settings}))}
-  catch(e){if(!warned&&e.name==='QuotaExceededError'){warned=true;toast('Обложки не помещаются в память браузера',false)}}}
+function save(){}
 function stats(p){
   if(!p.tasks.length)return{a:TODAY,b:TODAY,pct:0,n:0};
   const leaf=p.tasks.filter(t=>!isStage(t,p)),total=leaf.reduce((s,t)=>s+t.dur,0);
@@ -362,7 +299,7 @@ const relText=t=>(t.mode==='with'?'Вместе с ':'После ')+t.deps.map(i
 const SLOTS={project:{a:['Шапка проекта',7],b:['Карточка',3]},task:{a:['Панель задачи',8/3],b:['Миниатюра',1]}};
 function picture(o,slot,cls){
   const c=o.crops?.[slot]||{x:50,y:50,z:1};
-  return `<div class="crop ${cls}"><img src="${o.cover}" alt="" draggable="false" style="object-position:${c.x}% ${c.y}%;transform-origin:${c.x}% ${c.y}%;transform:scale(${c.z})"></div>`;
+  return `<div class="crop ${cls}"><img src="${esc(o.cover)}" alt="" draggable="false" style="object-position:${c.x}% ${c.y}%;transform-origin:${c.x}% ${c.y}%;transform:scale(${c.z})"></div>`;
 }
 const coverTools=(o,kind)=>o.cover?`${picture(o,'a',kind==='task'?'panelcover':'modalcover')}<div class="rowline" style="margin-top:8px"><button class="btn" data-crop="${kind}">${ic('_Crop01')}Кадрировать</button><button class="btn" data-uncover="${kind}">Убрать</button></div>`
   :`<button class="btn" data-pick="${kind}">${ic('Image01')}Добавить обложку</button>`;
@@ -498,21 +435,9 @@ function openNew(kind='date',ref=null,parent=null){
   modal={type:'new',kind,ref,parent,typed:false,start:null,dur:3};modal.name=titleOf(modal);
   renderModal();$('mname').select();
 }
-/* Даты новой задачи: по умолчанию из связи, но их можно задать вручную */
-function plan(){
-  const p=proj(),m=modal,ref=m.kind==='date'?null:task(m.ref);
-  const base=ref?baseOf(m.kind,[ref]):null;
-  let s=m.start??base??TODAY;
-  if(m.kind==='after'&&s<base)s=base;
-  if(p.work)s=nextWork(s);
-  return{s,e:endOf(s,m.dur,p.work),ref,lag:ref?diff(base,s,p.work):0,clamped:m.kind==='after'&&m.start!==null&&m.start<base};
-}
+
 function fillNew(){
-  const r=plan();
-  for(const [id,v] of [['mstart',iso(r.s)],['mend',iso(r.e)],['mdur',modal.dur]])if(document.activeElement!==$(id))$(id).value=v;
-  let h=r.ref?`${modal.kind==='with'?'Пойдёт вместе с':'Пойдёт после'} «${esc(r.ref.name)}»${r.lag?`, отступ ${r.lag>0?'+':''}${r.lag} дн.`:''}`:'Начнётся с выбранной даты';
-  if(r.clamped)h+='. Раньше окончания предыдущей задачи начать нельзя';
-  $('preview').innerHTML=h.replace(/\.$/,'')+'.';
+  updateServerPreview();
 }
 const open=m=>{modal=m;renderModal()};
 const closeModal=()=>{modal=modal?.back??null;renderModal();if(sel)renderPanel()};
@@ -572,6 +497,122 @@ const hideMenu=()=>$('menu').style.display='none';
 
 /* ---------- Действия ---------- */
 const all=()=>{render();renderPanel()};
+
+/* ---------- Серверный режим: расчёты и история принадлежат Java ---------- */
+const MODES={DATE:'date',AFTER:'after',WITH:'with'};
+const emptyCrops=()=>({a:{x:50,y:50,z:1},b:{x:50,y:50,z:1}});
+function apiRequest(path,options={}){
+  const headers={'X-Owner-Key':ownerKey,...(options.headers||{})};
+  if(options.body!==undefined)headers['Content-Type']='application/json';
+  return fetch(path,{...options,headers,body:options.body===undefined?undefined:JSON.stringify(options.body)}).then(async response=>{
+    const data=response.status===204?null:await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(data.message||'Сервер не принял изменение');
+    return data;
+  });
+}
+function fromApiProject(p){
+  return {id:p.id,position:p.position??0,name:p.name||'Без названия',desc:p.description||'',color:p.color||COLORS[0],
+    icon:p.icon||'Flag01',work:!!p.workdaysOnly,cover:p.cover||null,crops:p.coverCrops||emptyCrops(),
+    tasks:(p.tasks||[]).map(t=>({id:t.id,name:t.name||'',start:num(t.start),s:num(t.start),e:num(t.end),dur:t.duration,
+      done:t.progress||0,color:t.color||COLORS[0],mode:MODES[t.link]||'date',deps:(t.predecessors||[]).slice(),
+      lag:t.lag||0,parent:t.parentId??null,open:true,desc:t.description||'',links:(t.urls||[]).slice(),
+      cover:t.cover||null,crops:t.coverCrops||emptyCrops()}))};
+}
+function updateUid(){uid=Math.max(100,...projects.flatMap(p=>p.tasks.map(t=>t.id)),...projects.map(p=>p.id))+1}
+function applyWorkspace(data,preferred=view){
+  projects=(data.projects||[]).map(fromApiProject).sort((a,b)=>(a.position??0)-(b.position??0));
+  serverRevision=data.revision||0;serverCanUndo=!!data.canUndo;serverCanRedo=!!data.canRedo;serverMode=true;
+  if(preferred&&byId(preferred))view=preferred;else if(!byId(view))view=projects[0]?.id||0;
+  if(sel&&!task(sel))sel=null;
+  updateUid();holCacheClear();all();
+}
+function holCacheClear(){Object.keys(holCache).forEach(k=>delete holCache[k]);holidayRequests.clear()}
+function replaceProject(p){
+  serverCanUndo=true;serverCanRedo=false;
+  const converted=fromApiProject(p),i=projects.findIndex(x=>x.id===p.id),previous=i<0?null:projects[i];
+  if(previous)converted.tasks.forEach(t=>{const old=previous.tasks.find(x=>x.id===t.id);if(old)t.open=old.open});
+  if(i<0)projects.push(converted);else projects[i]=converted;
+  projects.sort((a,b)=>(a.position??0)-(b.position??0));updateUid();return converted;
+}
+function serverProject(request){return request.then(p=>{serverCanUndo=true;serverCanRedo=false;replaceProject(p);all();return p})}
+function serverModal(request){return request.then(p=>{if(modal)renderModal();return p})}
+function serverWorkspace(request,preferred=view){return request.then(data=>{applyWorkspace(data,preferred);return data})}
+function serverFailure(error){toast(error.message||'Не удалось сохранить',false)}
+function refreshWorkspace(preferred=view){return serverWorkspace(apiRequest('/api/workspace'),preferred).catch(serverFailure)}
+function projectRequest(p,body){return serverProject(apiRequest(`/api/projects/${p.id}`,{method:'PATCH',body}))}
+function taskRequest(id,path,body,method='PUT'){
+  return serverProject(apiRequest(`/api/projects/${view}/tasks/${id}${path}`,{method,body}));
+}
+function taskDetails(id,body){return serverProject(apiRequest(`/api/projects/${view}/tasks/${id}`,{method:'PATCH',body}))}
+function setServerStart(id,date){
+  return apiRequest(`/api/projects/${view}/tasks/${id}/start`,{method:'PUT',body:{date}}).then(result=>{
+    serverCanUndo=true;serverCanRedo=false;replaceProject(result.project);if(!result.accepted)toast('Раньше окончания предыдущей задачи начать нельзя',false);all();return result;
+  }).catch(serverFailure);
+}
+function setServerLinks(id,mode,deps=[],date=null,lag=null){
+  const type=mode==='after'?'AFTER':mode==='with'?'WITH':'DATE';
+  return taskRequest(id,'/links',{type,predecessors:deps,date,lag});
+}
+function serverCopy(p){
+  return apiRequest(`/api/projects/${p.id}/copy`,{method:'POST'}).then(created=>{
+    replaceProject(created);view=created.id;sel=null;all();toast('Создана копия проекта');return created;
+  }).catch(serverFailure);
+}
+function serverTravel(direction){
+  return serverWorkspace(apiRequest(`/api/workspace/${direction}`,{method:'POST'})).catch(serverFailure);
+}
+function ensureHolidayYear(year){
+  if(!serverMode||holidayRequests.has(year))return;
+  holidayRequests.add(year);
+  apiRequest(`/api/calendar?year=${year}`).then(data=>{holCache[year]=new Set((data.holidays||[]).map(d=>d.slice(5)));render()}).catch(()=>{holCache[year]=new Set((HOL[year]||BASE).split(' '));holidayRequests.delete(year)});
+}
+function draftRequest(){
+  const m=modal;if(!m)return null;
+  return {name:m.name.trim()||titleOf(m),start:m.start==null?null:iso(m.start),end:m.end==null?null:iso(m.end),
+    duration:m.end==null?m.dur:null,afterId:m.ref||null,parentId:m.parent||null,
+    color:m.ref?task(m.ref)?.color:m.parent?task(m.parent)?.color:proj()?.color,
+    link:m.ref?{type:m.kind==='after'?'AFTER':'WITH',other:m.ref}:null,lag:null};
+}
+function updateServerPreview(){
+  if(!serverMode||modal?.type!=='new')return;
+  const m=modal,draft=draftRequest();serverDraft=null;
+  apiRequest(`/api/projects/${view}/tasks/preview`,{method:'POST',body:draft}).then(result=>{
+    if(modal!==m)return;serverDraft=result;m.start=num(result.start);m.end=num(result.end);m.dur=result.duration;
+    for(const [id,value] of [['mstart',result.start],['mend',result.end],['mdur',result.duration]]){
+      const input=$(id);if(input&&document.activeElement!==input)input.value=value;
+    }
+    const preview=$('preview');if(!preview)return;
+    const ref=m.ref?task(m.ref):null;
+    preview.textContent=(ref?`${m.kind==='with'?'Пойдёт вместе с':'Пойдёт после'} «${ref.name}»${result.lag?`, отступ ${result.lag>0?'+':''}${result.lag} дн.`:''}`:'Начнётся с выбранной даты')+'.'+(result.accepted?'': ' Раньше окончания предыдущей задачи начать нельзя.');
+  }).catch(()=>{});
+}
+function serverCreateTask(){
+  const m=modal;if(!m)return;
+  const before=new Set(proj().tasks.map(t=>t.id)),body=draftRequest(),name=m.name.trim()||titleOf(m);
+  if(serverDraft){body.start=serverDraft.start;body.lag=serverDraft.lag}
+  if(m.parent){const P=task(m.parent);if(P?.deps.length)toast(`«${P.name}» стала этапом: её сроки теперь складываются из подзадач`)}
+  return apiRequest(`/api/projects/${view}/tasks`,{method:'POST',body}).then(created=>{
+    const converted=replaceProject(created),id=converted.tasks.find(t=>!before.has(t.id))?.id;
+    modal=null;renderModal();sel=null;fresh=id;all();toast(`Создана задача «${name}»`);
+    const row=document.querySelector(`[data-task=\"${id}\"]`);if(row)row.scrollIntoView({block:'nearest'});
+    setTimeout(()=>{if(fresh===id){fresh=null;render()}},2500);
+  }).catch(serverFailure);
+}
+function serverCreateProject(){
+  return apiRequest('/api/projects',{method:'POST',body:{name:'Новый проект',color:COLORS[projects.length%6],icon:'Flag01',workdaysOnly:settings.workDefault}}).then(created=>{
+    replaceProject(created);view=created.id;sel=null;all();open({type:'project',id:created.id});$('pname').select();
+  }).catch(serverFailure);
+}
+function queueServerPatch(key,fn,delay=350){
+  clearTimeout(serverTimers.get(key));serverTimers.set(key,setTimeout(()=>{fn().catch(serverFailure)},delay));
+}
+function initServer(){
+  return apiRequest('/api/workspace').then(data=>{
+    applyWorkspace(data,0);
+    if(!data.persistent)toast('Данные хранятся в памяти сервера и не сохраняются после перезапуска',false);
+    return true;
+  }).catch(()=>{serverMode=false;projects=[];all();toast('Сервер недоступен. Запустите приложение и обновите страницу.',false);return false});
+}
 let timer;
 function toast(text,canUndo=true){
   toastAt=Date.now();
@@ -579,52 +620,32 @@ function toast(text,canUndo=true){
   clearTimeout(timer);timer=setTimeout(()=>$('toast').style.display='none',6000);
 }
 function createTask(){
-  const m=modal,list=proj().tasks,id=++uid,r=plan(),name=m.name.trim()||titleOf(m);
-  
-  const t={...T(id,name,0,m.dur,0,r.ref?.color??task(m.parent)?.color??COLORS[0]),start:r.s,mode:m.kind,deps:r.ref?[m.ref]:[],lag:r.lag,parent:m.parent};
-  const i=r.ref?list.indexOf(r.ref):-1;list.splice(i<0?list.length:i+1,0,t);
-  modal=null;renderModal();sel=null;fresh=id;
-  toast(`Создана задача «${name}»`);
-  if(m.parent){const P=task(m.parent);P.open=true;detach(P)}
-  all();
-  document.querySelector(`[data-task="${id}"]`).scrollIntoView({block:'nearest'});
-  const chart=document.querySelector('.chart'),bar=document.querySelector(`[data-bar="${id}"]`);
-  if(bar.offsetLeft<chart.scrollLeft||bar.offsetLeft+300>chart.scrollLeft+chart.clientWidth)chart.scrollLeft=Math.max(0,bar.offsetLeft-60);
-  setTimeout(()=>{if(fresh===id){fresh=null;render()}},2500);
+  serverCreateTask();
 }
 function makeLink(from,to,mode){
   if(from===to)return;
-  const a=task(from),b=task(to);
+  const b=task(to);
   if(isStage(b))return toast('Этап начинается по своим подзадачам. Свяжите одну из них.',false);
   if(!canLink(from,to))return toast('Так получится замкнутый круг, связь не создана',false);
-  
-  if(mode==='after'&&b.mode==='after'){if(!b.deps.includes(from))b.deps.push(from)}else b.deps=[from];
-  b.mode=mode;b.lag=0;all();
-  toast(mode==='after'?`«${b.name}» идёт после «${a.name}»`:`«${b.name}» идёт параллельно с «${a.name}»`);
+  taskRequest(to,'/links',{type:mode==='after'?'AFTER':'WITH',other:from},'POST').then(()=>toast(mode==='after'?'Связь создана':'Параллельная связь создана')).catch(serverFailure);
 }
 function setMode(mode){
   const t=task(sel);if(t.mode===mode)return;
-  t.start=t.s;t.lag=0;t.deps=mode==='date'?[]:mode==='with'?t.deps.slice(0,1):t.deps;
-  t.mode=mode;all();
+  if(mode==='date'){setServerLinks(sel,'date',[],iso(t.s)).catch(serverFailure);return}
+  if(!t.deps.length){toast('Сначала выберите задачу для связи',false);return}
+  if(mode==='with')t.deps=t.deps.slice(0,1);
+  setServerLinks(sel,mode,t.deps,iso(t.s)).catch(serverFailure);
 }
 function toggleDone(id){
-  const t=task(id),sub=kids(id),done=t.done!==100;
-  for(const x of sub.length?sub:[t]){
-    if(done){if(x.done<100)x.prev=x.done;x.done=100}else x.done=x.prev??0;
-  }
-  all();
+  const t=task(id),done=t.done!==100;
+  taskRequest(id,'/done',{done}).catch(serverFailure);
 }
 function removeTask(){
   const p=proj(),t=task(sel),gone=new Set([t.id,...kids(t.id).map(k=>k.id)]);
-  p.tasks.forEach(x=>{if(!gone.has(x.id))x.deps.filter(d=>gone.has(d)).forEach(d=>unlink(x,d))});
-  p.tasks=p.tasks.filter(x=>!gone.has(x.id));
-  sel=null;all();toast(gone.size>1?`Этап «${t.name}» и подзадачи (${gone.size-1}) удалены`:`Задача «${t.name}» удалена`);
+  apiRequest(`/api/projects/${p.id}/tasks/${t.id}`,{method:'DELETE'}).then(created=>{serverCanUndo=true;serverCanRedo=false;replaceProject(created);sel=null;all();toast(gone.size>1?`Этап «${t.name}» и подзадачи (${gone.size-1}) удалены`:`Задача «${t.name}» удалена`)}).catch(serverFailure);
 }
 function copyProject(p){
-  const c=JSON.parse(JSON.stringify(p)),ids=new Map(c.tasks.map(t=>[t.id,++uid]));
-  c.id=++uid;c.name=p.name+' (копия)';
-  c.tasks.forEach(t=>{t.id=ids.get(t.id);t.deps=t.deps.map(d=>ids.get(d));if(t.parent)t.parent=ids.get(t.parent)});
-  projects.splice(projects.indexOf(p)+1,0,c);return c;
+  serverCopy(p);return null;
 }
 /* Обложка: уменьшаем до 1600 px и сохраняем в WebP */
 function compress(file){
@@ -637,12 +658,25 @@ function compress(file){
     img.onerror=fail;img.src=url});
 }
 const owner=kind=>kind==='project'?byId(modal?.id??view):task(sel);
+function saveCrops(kind){const o=owner(kind);return kind==='task'?taskDetails(sel,{coverCrops:o.crops}):projectRequest(o,{coverCrops:o.crops})}
 const refresh=()=>{all();if(modal)renderModal()};
 const openCrop=kind=>open({type:'crop',kind,slot:'a',id:modal?.id,back:modal?.type==='crop'?modal.back:modal});
+async function uploadCover(file,kind){
+  const dataUrl=await compress(file),parts=dataUrl.split(','),binary=atob(parts[1]),bytes=new Uint8Array(binary.length);
+  for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+  const blob=new Blob([bytes],{type:(parts[0].match(/data:([^;]+)/)||[])[1]||'image/webp'});
+  const ticket=await apiRequest('/api/assets/upload',{method:'POST',body:{fileName:file.name,contentType:blob.type,size:blob.size,kind:'cover'}});
+  const response=await fetch(ticket.uploadUrl,{method:ticket.method||'PUT',headers:{'Content-Type':ticket.contentType||blob.type},body:blob});
+  if(!response.ok)throw new Error('Не удалось загрузить обложку');
+  const o=owner(kind),body={coverAssetId:ticket.assetId,coverCrops:emptyCrops()};
+  await (kind==='task'?taskDetails(sel,body):projectRequest(o,body));
+  await refreshWorkspace(kind==='project'?o.id:view);
+  openCrop(kind);
+}
 $('file').addEventListener('change',async e=>{
   const f=e.target.files[0],kind=target;e.target.value='';if(!f||!kind)return;
-  try{const o=owner(kind);Object.assign(o,{cover:await compress(f),crops:{a:{x:50,y:50,z:1},b:{x:50,y:50,z:1}}});all();openCrop(kind)}
-  catch(err){toast('Не удалось открыть изображение',false)}
+  try{await uploadCover(f,kind)}
+  catch(err){toast(err.message||'Не удалось открыть изображение',false)}
 });
 
 document.addEventListener('click',e=>{
@@ -650,10 +684,10 @@ document.addEventListener('click',e=>{
   if(el=q('menu')){showMenu(el);return}
   if(el=q('pact')){const p=byId(+el.dataset.id),a=el.dataset.pact;hideMenu();
     if(a==='edit')open({type:'project',id:p.id});
-    if(a==='copy'){const c=copyProject(p);view=c.id;sel=null;all();toast('Создана копия проекта')}
-    if(a==='del'){projects=projects.filter(x=>x!==p);if(view===p.id){view=0;sel=null}all();toast(`Проект «${p.name}» удалён`)}
+    if(a==='copy'){const c=copyProject(p);if(!c)return;view=c.id;sel=null;all();toast('Создана копия проекта')}
+    if(a==='del'){apiRequest(`/api/projects/${p.id}`,{method:'DELETE'}).then(()=>{serverCanUndo=true;serverCanRedo=false;projects=projects.filter(x=>x.id!==p.id);if(view===p.id){view=0;sel=null}all();toast(`Проект «${p.name}» удалён`)}).catch(serverFailure);return}
     return}
-  if(el=q('droplink')){const[to,from]=el.dataset.droplink.split(',').map(Number);hideMenu();unlink(task(to),from);all();toast('Связь удалена');return}
+  if(el=q('droplink')){const[to,from]=el.dataset.droplink.split(',').map(Number);hideMenu();const t=task(to),deps=t.deps.filter(d=>d!==from);setServerLinks(to,deps.length?t.mode:'date',deps,iso(t.s)).then(()=>toast('Связь удалена')).catch(serverFailure);return}
   if(el=q('link')){const[to,from]=el.dataset.link.split(',').map(Number);
     popup(`<div class="menuhead">${esc(task(from).name)} → ${esc(task(to).name)}</div><button class="red" data-droplink="${el.dataset.link}">${ic('trash')}Удалить связь</button>`,e.clientX,e.clientY);return}
   hideMenu();
@@ -665,26 +699,26 @@ document.addEventListener('click',e=>{
   else if(el=q('pick')){target=el.dataset.pick;$('file').click()}
   else if(el=q('crop'))openCrop(el.dataset.crop);
   else if(el=q('slot')){modal.slot=el.dataset.slot;renderModal()}
-  else if(el=q('uncover')){owner(el.dataset.uncover).cover=null;refresh()}
+  else if(el=q('uncover')){const kind=el.dataset.uncover,o=owner(kind);const request=kind==='task'?taskDetails(sel,{removeCover:true}):projectRequest(o,{removeCover:true});request.then(()=>{if(modal)renderModal()}).catch(serverFailure)}
   else if(el=q('go')){view=+el.dataset.go;sel=null;all()}
   else if(el=q('zoom')){zoom=el.dataset.zoom;render()}
   else if(el=q('task')){sel=+el.dataset.task;all()}
   else if(el=q('mode'))setMode(el.dataset.mode);
-  else if(el=q('undep')){unlink(task(sel),+el.dataset.undep);all()}
+  else if(el=q('undep')){const t=task(sel),id=+el.dataset.undep;const deps=t.deps.filter(d=>d!==id);setServerLinks(sel,deps.length?t.mode:'date',deps,iso(t.s)).catch(serverFailure)}
   else if(el=q('new'))openNew(el.dataset.new,sel);
   else if(el=q('kind')){const m=modal;m.kind=el.dataset.kind;m.start=null;if(m.kind!=='date'&&m.parent&&dependsOn(m.ref,m.parent))m.parent=null;if(!m.typed)m.name=titleOf(m);renderModal()}
-  else if(el=q('color')){task(sel).color=el.dataset.color;all()}
-  else if(el=q('pcolor')){byId(modal.id).color=el.dataset.pcolor;refresh()}
-  else if(el=q('unlink')){task(sel).links.splice(+el.dataset.unlink,1);all()}
+  else if(el=q('color')){serverModal(taskDetails(sel,{color:el.dataset.color})).catch(serverFailure)}
+  else if(el=q('pcolor')){serverModal(projectRequest(byId(modal.id),{color:el.dataset.pcolor})).catch(serverFailure)}
+  else if(el=q('unlink')){const t=task(sel),urls=t.links.filter((_,i)=>i!==+el.dataset.unlink);taskDetails(sel,{urls}).catch(serverFailure)}
   else if(el=q('theme-set')){settings.theme=el.dataset.themeSet;refresh()}
-  else if(el=q('icon')){byId(modal.id).icon=el.dataset.icon;refresh()}
+  else if(el=q('icon')){serverModal(projectRequest(byId(modal.id),{icon:el.dataset.icon})).catch(serverFailure)}
   else if(el=q('act')){
     const a=el.dataset.act;
-    if(a==='newp'){const id=++uid;projects.push({id,name:'Новый проект',color:COLORS[projects.length%6],icon:'Flag01',work:settings.workDefault,tasks:[]});view=id;sel=null;all();open({type:'project',id});$('pname').select()}
+    if(a==='newp'){serverCreateProject();return}
     if(a==='newt'){sel=null;renderPanel();openNew()}
     if(a==='create')createTask();
     if(a==='link')addLink();
-    if(a==='nolag'){task(sel).lag=0;all()}
+    if(a==='nolag'){const t=task(sel);setServerLinks(sel,t.mode,t.deps,null,0).catch(serverFailure)}
     if(a==='settings')open({type:'settings'});
     if(a==='done')closeModal();
     if(a==='close'){sel=null;all()}
@@ -696,47 +730,49 @@ document.addEventListener('click',e=>{
 function addLink(){
   let v=$('url').value.trim();if(!v)return;
   if(!/^https?:\/\//i.test(v))v='https://'+v;
-  task(sel).links.push(v);all();
+  const urls=[...task(sel).links,v];taskDetails(sel,{urls}).then(()=>{$('url').value=''}).catch(serverFailure);
 }
 const days=v=>Math.min(1000,Math.max(1,Math.round(+v)||1));
 const dateValue=v=>{const n=num(v);return n>=num('2000-01-01')&&n<=num('2100-12-31')?n:null};
 document.addEventListener('input',e=>{
   const el=e.target;
   if(el.id==='mname'){modal.name=el.value;modal.typed=true}
-  if(el.id==='pname'){byId(modal.id).name=el.value;render()}
-  if(el.id==='pdesc'){byId(modal.id).desc=el.value;render()}
-  if(el.id==='htitle'){proj().name=el.value;el.size=Math.max(6,el.value.length);renderSide();save()}
-  if(el.id==='hdesc'){proj().desc=el.value;grow(el);save()}
+  if(serverMode&&['pname','pdesc','htitle','hdesc','tname','tdesc'].includes(el.id)){
+    if(el.id==='pname'||el.id==='pdesc'){const p=byId(modal.id);p[el.id==='pname'?'name':'desc']=el.value}
+    else if(el.id==='htitle'||el.id==='hdesc'){const p=proj();p[el.id==='htitle'?'name':'desc']=el.value;if(el.id==='htitle')el.size=Math.max(6,el.value.length);else grow(el)}
+    else{const t=task(sel);t[el.id==='tname'?'name':'desc']=el.value}
+    return;
+  }
   if(el.dataset.custom){(el.dataset.custom==='task'?task(sel):byId(modal.id)).color=el.value;render()}
-  if(el.id==='tname'){task(sel).name=el.value;render()}
-  if(el.id==='tdesc'){task(sel).desc=el.value;save()}
-  if(el.id==='tdone'){task(sel).done=+el.value;$('pct').textContent=el.value;render()}
-  if(el.id==='czoom'){owner(modal.kind).crops[modal.slot].z=+el.value;const c=owner(modal.kind).crops[modal.slot];document.querySelector('.cropframe img').style.transform=`scale(${c.z})`}
+  if(el.id==='tdone'){task(sel).done=+el.value;$('pct').textContent=el.value;render();queueServerPatch(`progress|${sel}`,()=>taskRequest(sel,'/progress',{percent:+el.value}))}
+  if(el.id==='czoom'){owner(modal.kind).crops[modal.slot].z=+el.value;const c=owner(modal.kind).crops[modal.slot];document.querySelector('.cropframe img').style.transform=`scale(${c.z})`;queueServerPatch(`crop|${modal.kind}|${sel}|${modal.id}`,()=>saveCrops(modal.kind))}
 });
 document.addEventListener('change',e=>{
   const el=e.target;
-  if(el.dataset.custom){refresh();return}
+  if(serverMode&&['pname','pdesc','htitle','hdesc','tname','tdesc'].includes(el.id)){
+    const projectField=['pname','pdesc','htitle','hdesc'].includes(el.id);
+    const body=projectField?{[el.id==='pname'||el.id==='htitle'?'name':'description']:el.value}:{[el.id==='tname'?'name':'description']:el.value};
+    const request=projectField?projectRequest(el.id.startsWith('p')?byId(modal.id):proj(),body):taskDetails(sel,body);
+    request.then(()=>{if(modal)renderModal()}).catch(serverFailure);return;
+  }
+  if(el.dataset.custom){const kind=el.dataset.custom,o=kind==='task'?task(sel):byId(modal.id),body={color:el.value};serverModal(kind==='task'?taskDetails(sel,body):projectRequest(o,body)).catch(serverFailure);return}
   if(['mstart','mend','mdur'].includes(el.id)){
-    if(el.id==='mdur')modal.dur=days(el.value);
-    else{const n=dateValue(el.value);if(n===null)return;
-      if(el.id==='mstart')modal.start=n;else modal.dur=days(countDays(plan().s,n,proj().work))}
-    fillNew();
+    if(el.id==='mdur'){modal.dur=days(el.value);modal.end=null}
+    else{const n=dateValue(el.value);if(n===null)return;if(el.id==='mstart')modal.start=n;else modal.end=n}
+    fillNew();return;
   }
   if(['tstart','tend','tdur'].includes(el.id)){
-    const t=task(sel);
-    if(el.id==='tdur')t.dur=days(el.value);
-    else{const n=dateValue(el.value);if(n===null)return;
-      if(el.id==='tstart'){if(!setStart(t,n))toast('Раньше окончания предыдущей задачи начать нельзя',false)}
-      else t.dur=days(countDays(t.s,n,proj().work))}
-    render();fillDates();
+    if(el.id==='tdur')taskRequest(sel,'/duration',{days:days(el.value)}).catch(serverFailure);
+    else{const n=dateValue(el.value);if(n===null)return;if(el.id==='tstart')setServerStart(sel,iso(n));else taskRequest(sel,'/end',{date:iso(n)}).catch(serverFailure)}
+    return;
   }
   if(el.id==='mref'){modal.ref=+el.value;modal.start=null;modal.parent=task(modal.ref).parent;renderModal()}
   if(el.id==='mparent'){modal.parent=+el.value||null;if(!modal.typed)modal.name=titleOf(modal);renderModal()}
-  if(el.id==='tparent'){const t=task(sel),P=task(+el.value);if(!P)t.parent=null;else if(canNest(t,P)){t.parent=P.id;P.open=true;detach(P)}all()}
-  if(el.id==='adddep'&&el.value){const t=task(sel),id=+el.value;if(canLink(id,t.id)){t.deps.push(id);t.lag=0;all()}}
-  if(el.id==='withdep'){const t=task(sel),id=+el.value;t.start=t.s;t.lag=0;t.deps=id&&canLink(id,t.id)?[id]:[];all()}
+  if(el.id==='tparent'){const t=task(sel),P=task(+el.value);if(P&&!canNest(t,P)){toast('Нельзя поместить задачу в этот этап',false);return}if(P?.deps.length)toast(`«${P.name}» стала этапом: её сроки теперь складываются из подзадач`);taskRequest(sel,'/stage',{stageId:P?.id??null}).catch(serverFailure);return}
+  if(el.id==='adddep'&&el.value){const t=task(sel),id=+el.value;if(!canLink(id,t.id)){toast('Так получится замкнутый круг',false);return}setServerLinks(sel,'after',[...t.deps,id],iso(t.s)).catch(serverFailure);return}
+  if(el.id==='withdep'){const t=task(sel),id=+el.value;if(!id||!canLink(id,t.id)){setServerLinks(sel,'date',[],iso(t.s)).catch(serverFailure);return}setServerLinks(sel,'with',[id],iso(t.s)).catch(serverFailure);return}
   if(el.dataset.set){settings[el.dataset.set]=el.checked;all()}
-  if(el.id==='pwork'){byId(modal.id).work=el.checked;all()}
+  if(el.id==='pwork'){serverModal(projectRequest(byId(modal.id),{workdaysOnly:el.checked})).catch(serverFailure)}
 });
 
 /* ---------- Мышь: перенос, растягивание, связи, кадрирование ---------- */
@@ -755,7 +791,7 @@ document.addEventListener('pointerdown',e=>{
     const k=Math.max(r.width/img.naturalWidth,r.height/img.naturalHeight),ox=img.naturalWidth*k*c.z-r.width,oy=img.naturalHeight*k*c.z-r.height;
     const x0=e.clientX,y0=e.clientY,cx=c.x,cy=c.y,clamp=v=>Math.round(Math.min(100,Math.max(0,v))*10)/10;
     track(ev=>{if(ox>1)c.x=clamp(cx-(ev.clientX-x0)/ox*100);if(oy>1)c.y=clamp(cy-(ev.clientY-y0)/oy*100);
-      img.style.objectPosition=img.style.transformOrigin=`${c.x}% ${c.y}%`},all);
+      img.style.objectPosition=img.style.transformOrigin=`${c.x}% ${c.y}%`},()=>{saveCrops(modal.kind).catch(serverFailure)});
     return;
   }
   const bar=e.target.closest('[data-bar]');if(!bar||e.target.closest('[data-check]'))return;
@@ -773,12 +809,17 @@ document.addEventListener('pointerdown',e=>{
     return;
   }
   const stage=isStage(t),resize=e.target.hasAttribute('data-resize'),x0=e.clientX,s0=t.s,e0=t.e;
-  let moved=false,last=0,blocked=false;
-  track(ev=>{if(stage)return;const d=Math.round((ev.clientX-x0)/W[zoom]);if(Math.abs(ev.clientX-x0)>3)moved=true;
-      if(d===last)return;last=d;
-      if(resize)t.dur=days(countDays(s0,e0+d,proj().work));else blocked=!setStart(t,s0+d);render()},
-    ()=>{if(!moved){sel=id;all();return}all();
-      toast(blocked?'Раньше окончания предыдущей задачи начать нельзя':`${resize?'Длительность':'Сроки'} «${t.name}» изменены`)});
+  if(!stage){
+    const originalLeft=parseFloat(bar.style.left),originalWidth=parseFloat(bar.style.width);let moved=false,last=0;
+    track(ev=>{const d=Math.round((ev.clientX-x0)/W[zoom]);if(Math.abs(ev.clientX-x0)>3)moved=true;if(d===last)return;last=d;
+        if(resize)bar.style.width=Math.max(W[zoom],originalWidth+d*W[zoom])+'px';else bar.style.left=(originalLeft+d*W[zoom])+'px'},
+      ()=>{if(!moved){sel=id;all();return}const d=last;
+        if(resize)taskRequest(id,'/end',{date:iso(e0+d)}).then(()=>toast(`Длительность «${t.name}» изменена`)).catch(serverFailure);
+        else setServerStart(id,iso(s0+d)).then(result=>{if(result.accepted)toast(`Сроки «${t.name}» изменены`)}).catch(serverFailure)});
+    return;
+  }
+  let moved=false;
+  track(ev=>{if(Math.abs(ev.clientX-x0)>3)moved=true},()=>{if(!moved){sel=id;all()}});
 });
 document.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&e.target.id==='url')addLink();
@@ -791,6 +832,7 @@ document.addEventListener('keydown',e=>{
   if($('menu').style.display==='block')hideMenu();else if(modal)closeModal();else if(sel){sel=null;all()}
 });
 all();
+initServer();
 </script>
 </body>
 </html>
