@@ -157,6 +157,31 @@ class CoreTest {
         check("начало в далёком прошлом", refused(() -> p.setStartDate(a, d("1000-01-01"))));
     }
 
+    @Test
+    void moveTaskOrder() {
+        Project p = new Project("Порядок");
+        int a = p.addTask("A", d("2026-12-01"), 2).getId();
+        int b = p.addTask("B", d("2026-12-03"), 2).getId();
+        int c = p.addTask("C", d("2026-12-05"), 2).getId();
+        check("порядок по умолчанию", ids(p).equals(List.of(a, b, c)));
+
+        p.moveTask(c, a);
+        check("в начало", ids(p).equals(List.of(c, a, b)));
+
+        p.moveTask(a, null);
+        check("в конец", ids(p).equals(List.of(c, b, a)));
+
+        int stage = p.addTask("Этап", d("2026-12-01"), 2).getId();
+        int sub = p.addTask("Подзадача", d("2026-12-01"), 1).getId();
+        p.moveToStage(sub, stage);
+        check("чужой уровень запрещён", refused(() -> p.moveTask(sub, a)));
+        check("подзадача осталась в этапе", p.task(sub).getParentId() == stage);
+    }
+
+    private static List<Integer> ids(Project p) {
+        return p.getTasks().stream().map(Task::getId).toList();
+    }
+
     private static void act(Project p, Random r, LocalDate base) {
         List<Task> list = p.getTasks();
         if (list.size() < 3) {

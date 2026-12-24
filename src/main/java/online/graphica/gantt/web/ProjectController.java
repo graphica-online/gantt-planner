@@ -318,6 +318,15 @@ class ProjectController {
         }, true);
     }
 
+    @PutMapping("/{id}/tasks/{task}/position")
+    ProjectView moveTask(@RequestHeader(KEY) String key, @PathVariable int id, @PathVariable int task,
+                         @RequestBody Requests.MoveTask data) {
+        return withProject(key, id, (space, p) -> {
+            p.moveTask(task, data.beforeId());
+            return Views.of(id, position(space, id), p);
+        }, true);
+    }
+
     @PutMapping("/{id}/tasks/{task}/stage")
     ProjectView stage(@RequestHeader(KEY) String key, @PathVariable int id, @PathVariable int task,
                       @RequestBody Requests.Stage data) {

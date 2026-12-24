@@ -431,6 +431,39 @@ public class Project {
         recalculate();
     }
 
+    /**
+     * Переносит задачу вверх или вниз среди соседей того же уровня.
+     * beforeId = null ставит задачу последней в её уровне.
+     */
+    public void moveTask(int id, Integer beforeId) {
+        Task moving = task(id);
+        if (beforeId != null && beforeId == id) {
+            return;
+        }
+        if (beforeId != null) {
+            Task before = task(beforeId);
+            if (!Objects.equals(before.parentId, moving.parentId)) {
+                throw new PlannerException("Переставлять задачу можно только среди соседей того же уровня");
+            }
+        }
+        Map<Integer, Task> ordered = new LinkedHashMap<>();
+        for (Task t : tasks.values()) {
+            if (t.getId() == id) {
+                continue;
+            }
+            if (beforeId != null && t.getId() == beforeId) {
+                ordered.put(id, moving);
+            }
+            ordered.put(t.getId(), t);
+        }
+        if (beforeId == null) {
+            ordered.put(id, moving);
+        }
+        tasks.clear();
+        tasks.putAll(ordered);
+        recalculate();
+    }
+
     // ---------- восстановление из хранилища ----------
 
     /** Осторожно: метод для репозитория, пользовательские действия идут через проверенные методы выше. */

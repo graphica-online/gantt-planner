@@ -50,6 +50,10 @@ final class Requests {
     record Stage(Integer stageId) {
     }
 
+    /** beforeId = null ставит задачу последней в своём уровне. */
+    record MoveTask(Integer beforeId) {
+    }
+
     record AssetUpload(String fileName, String contentType, Long size, String kind) {
     }
 
