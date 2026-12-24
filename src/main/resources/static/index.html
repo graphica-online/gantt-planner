@@ -44,9 +44,11 @@ h1 input{border:0;outline:0;width:100%;font:inherit;color:inherit;letter-spacing
 .left .th{display:flex;align-items:flex-end;padding:0 12px 8px 32px;color:var(--muted);font-size:12px;font-weight:500}
 .row{height:40px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;padding:0 12px 0 32px;cursor:pointer;position:relative}
 .no{position:relative;cursor:grab;touch-action:none}
-.no::before{content:"";position:absolute;left:-6px;top:50%;transform:translateY(-50%);width:6px;height:12px;opacity:0;
-  background:radial-gradient(circle,var(--muted) 1px,transparent 1.2px) 0 0/4px 4px}
-.row:hover .no::before{opacity:.8}
+.no .grip{position:absolute;inset:0;display:grid;place-items:center;opacity:0;color:var(--muted);pointer-events:none}
+.no .grip svg{width:9px;height:14px;fill:currentColor}
+.row:hover .no .grip{opacity:1}
+.row:hover .no .num{opacity:0}
+@media(hover:none){.no .grip{opacity:1}.no .num{opacity:0}}
 .no:active{cursor:grabbing}
 body.moving,body.moving *{cursor:grabbing!important;user-select:none}
 .row.drop-before::after,.row.drop-after::after{content:"";position:absolute;left:0;right:0;height:2px;background:var(--accent);border-radius:1px;pointer-events:none}
@@ -376,7 +378,7 @@ function renderProject(){
   <div class="bar-tools"><div class="seg">${[['day','Дни'],['week','Недели'],['month','Месяцы']].map(([k,n])=>`<button class="${zoom===k?'on':''}" data-zoom="${k}">${n}</button>`).join('')}</div>
   <button class="btn" data-act="today">Сегодня</button>${histHtml()}<span class="legend" title="Потяните от точки на краю полоски к другой задаче — получится связь. Отпустите в пустом месте — связь удалится. Клик по линии тоже удаляет связь."><i></i>после<i class="dash"></i>параллельно</span><div class="grow"></div><button class="btn primary" data-act="newt">${ic('plus')}Задача</button></div>
   <div class="chart" data-p="${view+zoom}"><div class="grid"><div class="left"><div class="th cols"><span class="no">№</span><span class="name">Задача</span><span class="days">Дней</span><span class="pc">Готово</span></div>
-  ${rows.map(({t,num,level})=>{const stage=isStage(t);return`<div class="row cols lv${level} ${stage?'isstage':''} ${t.done===100?'done':''} ${sel===t.id||fresh===t.id?'on':''}" data-task="${t.id}"><span class="no" data-grip="${t.id}" title="Перетащите, чтобы поменять местами">${num}</span><span class="name">${stage?`<button class="chev" data-toggle="${t.id}" aria-label="Свернуть или развернуть">${ic(t.open?'_ChevronDown':'_ChevronRight')}</button>`:'<span class="chev"></span>'}${check(t)}${t.cover?picture(t,'b','thumb'):`<span class="dot" style="background:${t.color}"></span>`}<span class="txt" title="${esc(t.name)}">${esc(t.name)}</span>${linked(t)?`<span class="rel" title="${esc(relText(t))}">${ic(t.mode==='with'?'para':'next')}</span>`:''}${level?'':`<button class="addsub" data-sub="${t.id}" title="Добавить подзадачу" aria-label="Добавить подзадачу">${ic('plus')}</button>`}</span><span class="days">${t.dur}</span><span class="pc">${t.done}%</span></div>`}).join('')}
+  ${rows.map(({t,num,level})=>{const stage=isStage(t);return`<div class="row cols lv${level} ${stage?'isstage':''} ${t.done===100?'done':''} ${sel===t.id||fresh===t.id?'on':''}" data-task="${t.id}"><span class="no" data-grip="${t.id}" title="Перетащите, чтобы поменять местами"><span class="num">${num}</span><span class="grip" aria-hidden="true"><svg viewBox="0 0 8 14"><circle cx="2" cy="2" r="1.4"/><circle cx="6" cy="2" r="1.4"/><circle cx="2" cy="7" r="1.4"/><circle cx="6" cy="7" r="1.4"/><circle cx="2" cy="12" r="1.4"/><circle cx="6" cy="12" r="1.4"/></svg></span></span><span class="name">${stage?`<button class="chev" data-toggle="${t.id}" aria-label="Свернуть или развернуть">${ic(t.open?'_ChevronDown':'_ChevronRight')}</button>`:'<span class="chev"></span>'}${check(t)}${t.cover?picture(t,'b','thumb'):`<span class="dot" style="background:${t.color}"></span>`}<span class="txt" title="${esc(t.name)}">${esc(t.name)}</span>${linked(t)?`<span class="rel" title="${esc(relText(t))}">${ic(t.mode==='with'?'para':'next')}</span>`:''}${level?'':`<button class="addsub" data-sub="${t.id}" title="Добавить подзадачу" aria-label="Добавить подзадачу">${ic('plus')}</button>`}</span><span class="days">${t.dur}</span><span class="pc">${t.done}%</span></div>`}).join('')}
   <button class="row add" data-act="newt">${ic('plus')} Новая задача</button></div>
   <div class="time" style="width:${len*w}px"><div class="th">${head}</div><div class="body" style="height:${H}px">${bg}
   ${rows.map((_,i)=>`<div class="hl" style="top:${i*ROW}px"></div>`).join('')}
@@ -437,12 +439,24 @@ function fillDates(){
 
 /* ---------- Окна ---------- */
 const TITLES={date:'Новая задача',after:'Новая следующая задача',with:'Новая параллельная задача',sub:'Новая подзадача'};
-const titleOf=m=>m.kind==='date'&&m.parent?TITLES.sub:TITLES[m.kind];
+const titleOf=m=>m.parent?TITLES.sub:(m.kind==='date'?TITLES.date:TITLES[m.kind]);
 function openNew(kind='date',ref=null,parent=null){
-  const list=proj().tasks;
-  ref=ref??list.at(-1)?.id??null;
-  if(!parent&&kind!=='date')parent=task(ref)?.parent??null;
-  modal={type:'new',kind,ref,parent,typed:false,start:null,dur:3};modal.name=titleOf(modal);
+  const p=proj();if(!p)return;
+  const list=p.tasks;
+  if(!parent&&kind!=='date'&&ref)parent=task(ref)?.parent??null;
+  let start=null;
+  if(parent){
+    /* подзадача встаёт после последней подзадачи этого этапа */
+    const last=list.filter(t=>t.parent===parent).at(-1)||null;
+    ref=ref??last?.id??null;
+    if(kind!=='date'&&!ref)kind='date';
+    if(kind==='date')start=task(parent)?.s??null; /* пустой этап: с его даты начала */
+  }else{
+    const roots=list.filter(t=>!t.parent);
+    ref=ref??roots.at(-1)?.id??null;
+    if(kind!=='date'&&!ref)kind='date';
+  }
+  modal={type:'new',kind,ref,parent,typed:false,start,dur:3};modal.name=titleOf(modal);
   renderModal();$('mname').select();
 }
 
@@ -456,14 +470,18 @@ function renderModal(){
   const old=el.querySelector('.icons')?.scrollTop||0;
   let h='',title='';
   if(m.type==='new'){
-    const list=proj().tasks;title=titleOf(m);
-    const kinds=[['date','cal','Отдельная','с выбранной даты'],['after','next','Следующая','после другой задачи'],['with','para','Параллельная','вместе с другой задачей']];
+    const list=proj().tasks,parent=m.parent?task(m.parent):null;title=titleOf(m);
+    const refs=parent?list.filter(o=>o.parent===parent.id):list;
+    const kinds=[['date','cal','Отдельная','с выбранной даты'],
+      ['after','next',parent?'После предыдущей':'Следующая',parent?'после подзадачи этапа':'после другой задачи'],
+      ['with','para',parent?'Вместе с предыдущей':'Параллельная',parent?'вместе с подзадачей этапа':'вместе с другой задачей']];
     const stages=list.filter(P=>!P.parent&&!(m.kind!=='date'&&dependsOn(m.ref,P.id)));
     h=`<div class="f"><label for="mname">Название</label><input class="field" type="text" id="mname" value="${esc(m.name)}"></div>
-    <div class="f"><label>Как начинается</label><div class="kinds">${kinds.map(([k,i,n,d])=>`<button class="${m.kind===k?'on':''}" data-kind="${k}" ${k!=='date'&&!list.length?'disabled':''}>${ic(i)}<b>${n}</b><small>${d}</small></button>`).join('')}</div></div>
-    ${m.kind==='date'?'':`<div class="f"><label for="mref">${m.kind==='after'?'После какой задачи':'Параллельно с какой задачей'}</label><select class="field" id="mref">${list.map(o=>option(o,m.ref)).join('')}</select></div>`}
+    <div class="f"><label>Как начинается</label><div class="kinds">${kinds.map(([k,i,n,d])=>`<button class="${m.kind===k?'on':''}" data-kind="${k}" ${k!=='date'&&!refs.length?'disabled':''}>${ic(i)}<b>${n}</b><small>${d}</small></button>`).join('')}</div></div>
+    ${parent?`<p class="hint">Подзадача встанет в конец этапа «${esc(parent.name)}». Тип задаёт связь с предыдущей подзадачей.</p>`:''}
+    ${m.kind==='date'?'':`<div class="f"><label for="mref">${m.kind==='after'?(parent?'После какой подзадачи':'После какой задачи'):(parent?'Вместе с какой подзадачей':'Параллельно с какой задачей')}</label><select class="field" id="mref">${refs.map(o=>option(o,m.ref)).join('')}</select></div>`}
     ${stages.length?`<div class="f"><label for="mparent">Входит в этап</label><select class="field" id="mparent"><option value="">Нет</option>${stages.map(o=>option(o,m.parent)).join('')}</select></div>`:''}
-    <div class="f three"><div><label for="mstart">Начало</label><input class="field" type="date" id="mstart"></div><div><label for="mend">Окончание</label><input class="field" type="date" id="mend"></div><div><label for="mdur">${proj().work?'Раб. дней':'Дней'}</label><input class="field" type="number" id="mdur" min="1" max="1000"></div></div>
+    <div class="f three"><div><label for="mstart">Начало</label><input class="field" type="date" id="mstart" value="${m.start?iso(m.start):''}"></div><div><label for="mend">Окончание</label><input class="field" type="date" id="mend" value="${m.end?iso(m.end):''}"></div><div><label for="mdur">${proj().work?'Раб. дней':'Дней'}</label><input class="field" type="number" id="mdur" min="1" max="1000" value="${m.dur||''}"></div></div>
     <div class="preview" id="preview"></div>
     <div class="actions"><button class="btn" data-act="done">Отмена</button><button class="btn primary" data-act="create">Создать задачу</button></div>`;
   }else if(m.type==='settings'){
@@ -583,10 +601,14 @@ function ensureHolidayYear(year){
 }
 function draftRequest(){
   const m=modal;if(!m)return null;
+  const parent=m.parent?task(m.parent):null,linked=m.kind!=='date'&&m.ref;
+  /* вставляем после той же задачи, только если она на том же уровне */
+  const level=proj().tasks.filter(t=>(t.parent??null)===(m.parent??null));
+  const afterId=level.some(t=>t.id===m.ref)?m.ref:(level.at(-1)?.id??null);
   return {name:m.name.trim()||titleOf(m),start:m.start==null?null:iso(m.start),end:m.end==null?null:iso(m.end),
-    duration:m.end==null?m.dur:null,afterId:m.ref||null,parentId:m.parent||null,
-    color:m.ref?task(m.ref)?.color:m.parent?task(m.parent)?.color:proj()?.color,
-    link:m.ref?{type:m.kind==='after'?'AFTER':'WITH',other:m.ref}:null,lag:null};
+    duration:m.end==null?m.dur:null,afterId,parentId:m.parent||null,
+    color:parent?parent.color:m.ref?task(m.ref)?.color:proj()?.color,
+    link:linked?{type:m.kind==='after'?'AFTER':'WITH',other:m.ref}:null,lag:null};
 }
 function updateServerPreview(){
   if(!serverMode||modal?.type!=='new')return;
@@ -725,7 +747,7 @@ document.addEventListener('click',e=>{
   if(el=q('hist'))travel(el.dataset.hist);
   else if(el=q('check'))toggleDone(+el.dataset.check);
   else if(el=q('toggle')){const t=task(+el.dataset.toggle);t.open=!t.open;render()}
-  else if(el=q('sub'))openNew('date',null,+el.dataset.sub);
+  else if(el=q('sub'))openNew('after',null,+el.dataset.sub);
   else if(el=q('pick')){target=el.dataset.pick;$('file').click()}
   else if(el=q('crop'))openCrop(el.dataset.crop);
   else if(el=q('slot')){modal.slot=el.dataset.slot;renderModal()}
@@ -736,7 +758,13 @@ document.addEventListener('click',e=>{
   else if(el=q('mode'))setMode(el.dataset.mode);
   else if(el=q('undep')){const t=task(sel),id=+el.dataset.undep;const deps=t.deps.filter(d=>d!==id);setServerLinks(sel,deps.length?t.mode:'date',deps,iso(t.s)).catch(serverFailure)}
   else if(el=q('new'))openNew(el.dataset.new,sel);
-  else if(el=q('kind')){const m=modal;m.kind=el.dataset.kind;m.start=null;if(m.kind!=='date'&&m.parent&&dependsOn(m.ref,m.parent))m.parent=null;if(!m.typed)m.name=titleOf(m);renderModal()}
+  else if(el=q('kind')){const m=modal;m.kind=el.dataset.kind;m.start=null;
+    if(m.parent){const sibs=proj().tasks.filter(t=>t.parent===m.parent);
+      if(m.kind!=='date'&&(!m.ref||!sibs.some(t=>t.id===m.ref)))m.ref=sibs.at(-1)?.id??null;
+      if(m.kind==='date')m.start=task(m.parent)?.s??null;}
+    if(m.kind!=='date'&&!m.ref)m.kind='date';
+    if(m.kind!=='date'&&m.parent&&dependsOn(m.ref,m.parent))m.parent=null;
+    if(!m.typed)m.name=titleOf(m);renderModal()}
   else if(el=q('color')){serverModal(taskDetails(sel,{color:el.dataset.color})).catch(serverFailure)}
   else if(el=q('pcolor')){serverModal(projectRequest(byId(modal.id),{color:el.dataset.pcolor})).catch(serverFailure)}
   else if(el=q('unlink')){const t=task(sel),urls=t.links.filter((_,i)=>i!==+el.dataset.unlink);taskDetails(sel,{urls}).catch(serverFailure)}
@@ -797,7 +825,12 @@ document.addEventListener('change',e=>{
     return;
   }
   if(el.id==='mref'){modal.ref=+el.value;modal.start=null;modal.parent=task(modal.ref).parent;renderModal()}
-  if(el.id==='mparent'){modal.parent=+el.value||null;if(!modal.typed)modal.name=titleOf(modal);renderModal()}
+  if(el.id==='mparent'){const m=modal,P=+el.value||null;m.parent=P;
+    const sibs=P?proj().tasks.filter(t=>t.parent===P):proj().tasks.filter(t=>!t.parent);
+    m.ref=sibs.at(-1)?.id??null;
+    m.start=P&&m.kind==='date'?task(P)?.s??null:null;
+    if(m.kind!=='date'&&!m.ref)m.kind='date';
+    if(!m.typed)m.name=titleOf(m);renderModal()}
   if(el.id==='tparent'){const t=task(sel),P=task(+el.value);if(P&&!canNest(t,P)){toast('Нельзя поместить задачу в этот этап',false);return}if(P?.deps.length)toast(`«${P.name}» стала этапом: её сроки теперь складываются из подзадач`);taskRequest(sel,'/stage',{stageId:P?.id??null}).catch(serverFailure);return}
   if(el.id==='adddep'&&el.value){const t=task(sel),id=+el.value;if(!canLink(id,t.id)){toast('Так получится замкнутый круг',false);return}setServerLinks(sel,'after',[...t.deps,id],iso(t.s)).catch(serverFailure);return}
   if(el.id==='withdep'){const t=task(sel),id=+el.value;if(!id||!canLink(id,t.id)){setServerLinks(sel,'date',[],iso(t.s)).catch(serverFailure);return}setServerLinks(sel,'with',[id],iso(t.s)).catch(serverFailure);return}
