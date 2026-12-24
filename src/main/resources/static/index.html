@@ -147,6 +147,7 @@ select.field{width:100%;padding:7px 10px;border:1px solid var(--btn);border-radi
 .linking,.linking *{cursor:crosshair!important}.linking .task:hover{box-shadow:0 0 0 3px var(--accent)}
 .lk{pointer-events:stroke;cursor:pointer}.lk path{fill:none}.lk .line{stroke:#98968f;stroke-width:1.5}.lk .hit{stroke:transparent;stroke-width:12}.lk:hover .line{stroke:var(--accent);stroke-width:2.5}
 .temp{stroke:var(--accent);stroke-width:2;stroke-dasharray:5 4;fill:none}
+.temp.cut{stroke:#e05a50;stroke-width:2.5;stroke-dasharray:3 3}
 .menuhead{padding:6px 10px;font-size:12px;color:var(--muted);max-width:260px}
 .textbtn{color:var(--accent)}
 .three{display:grid;grid-template-columns:1fr 1fr 76px;gap:8px}.three label{display:block;font-size:12px;color:var(--muted);font-weight:500;margin-bottom:5px}.three input{width:100%;min-width:0;padding:7px 8px;border:1px solid var(--btn);border-radius:8px}
@@ -364,7 +365,7 @@ function renderProject(){
   <textarea id="hdesc" rows="1" aria-label="Описание проекта" placeholder="Добавьте описание проекта…">${esc(p.desc||'')}</textarea>
   <div class="meta">${p.tasks.length?`<span>Срок <b>${fmt(s.a)} – ${fmt(s.b)}</b></span><span>Календарных дней <b>${s.b-s.a+1}</b></span><span>Выполнено <b>${s.ok} из ${s.n}</b></span><span>Готово <b>${s.pct}%</b></span>`:'<span>Добавьте первую задачу</span>'}${p.work?'<span>Считаются только рабочие дни</span>':''}</div></header>
   <div class="bar-tools"><div class="seg">${[['day','Дни'],['week','Недели'],['month','Месяцы']].map(([k,n])=>`<button class="${zoom===k?'on':''}" data-zoom="${k}">${n}</button>`).join('')}</div>
-  <button class="btn" data-act="today">Сегодня</button>${histHtml()}<span class="legend" title="Потяните от точки на краю полоски к другой задаче. Клик по линии удаляет связь."><i></i>после<i class="dash"></i>параллельно</span><div class="grow"></div><button class="btn primary" data-act="newt">${ic('plus')}Задача</button></div>
+  <button class="btn" data-act="today">Сегодня</button>${histHtml()}<span class="legend" title="Потяните от точки на краю полоски к другой задаче — получится связь. Отпустите в пустом месте — связь удалится. Клик по линии тоже удаляет связь."><i></i>после<i class="dash"></i>параллельно</span><div class="grow"></div><button class="btn primary" data-act="newt">${ic('plus')}Задача</button></div>
   <div class="chart" data-p="${view+zoom}"><div class="grid"><div class="left"><div class="th cols"><span class="no">№</span><span class="name">Задача</span><span class="days">Дней</span><span class="pc">Готово</span></div>
   ${rows.map(({t,num,level})=>{const stage=isStage(t);return`<div class="row cols lv${level} ${stage?'isstage':''} ${t.done===100?'done':''} ${sel===t.id||fresh===t.id?'on':''}" data-task="${t.id}"><span class="no">${num}</span><span class="name">${stage?`<button class="chev" data-toggle="${t.id}" aria-label="Свернуть или развернуть">${ic(t.open?'_ChevronDown':'_ChevronRight')}</button>`:'<span class="chev"></span>'}${check(t)}${t.cover?picture(t,'b','thumb'):`<span class="dot" style="background:${t.color}"></span>`}<span class="txt" title="${esc(t.name)}">${esc(t.name)}</span>${linked(t)?`<span class="rel" title="${esc(relText(t))}">${ic(t.mode==='with'?'para':'next')}</span>`:''}${level?'':`<button class="addsub" data-sub="${t.id}" title="Добавить подзадачу" aria-label="Добавить подзадачу">${ic('plus')}</button>`}</span><span class="days">${t.dur}</span><span class="pc">${t.done}%</span></div>`}).join('')}
   <button class="row add" data-act="newt">${ic('plus')} Новая задача</button></div>
@@ -622,6 +623,21 @@ function toast(text,canUndo=true){
 function createTask(){
   serverCreateTask();
 }
+/* Связи, которые выходят из этой задачи в выбранном режиме: они и тянутся от точки */
+function outgoingLinks(from,mode){
+  const p=proj();if(!p)return[];
+  return p.tasks.filter(t=>t.mode===mode&&t.deps.includes(from));
+}
+/* Отпустили стрелку в пустом месте — связь от этой точки исчезает */
+function detachFromDot(from,mode){
+  const outs=outgoingLinks(from,mode);if(!outs.length)return;
+  const steps=outs.map(t=>{
+    const deps=t.deps.filter(d=>d!==from);
+    return ()=>setServerLinks(t.id,deps.length?t.mode:'date',deps,iso(t.s));
+  });
+  steps.reduce((chain,step)=>chain.then(step),Promise.resolve())
+    .then(()=>toast(outs.length>1?`Связи удалены (${outs.length})`:'Связь удалена')).catch(serverFailure);
+}
 function makeLink(from,to,mode){
   if(from===to)return;
   const b=task(to);
@@ -800,12 +816,20 @@ document.addEventListener('pointerdown',e=>{
   if(dot){ /* тянем связь от точки */
     const svg=$('lines'),box=()=>svg.getBoundingClientRect(),d=e.target.getBoundingClientRect();
     const sx=d.left+d.width/2-box().left,sy=d.top+d.height/2-box().top;
+    const kind=dot==='end'?'after':'with';
     const line=document.createElementNS('http://www.w3.org/2000/svg','path');line.setAttribute('class','temp');svg.appendChild(line);
     document.body.classList.add('linking');
-    track(ev=>line.setAttribute('d',`M${sx} ${sy}L${ev.clientX-box().left} ${ev.clientY-box().top}`),
+    const target=ev=>document.elementFromPoint(ev.clientX,ev.clientY)?.closest('[data-bar],[data-task]');
+    track(ev=>{
+        line.setAttribute('d',`M${sx} ${sy}L${ev.clientX-box().left} ${ev.clientY-box().top}`);
+        /* в пустоте линия краснеет: отпустим — связь исчезнет */
+        line.setAttribute('class',target(ev)?'temp':outgoingLinks(id,kind).length?'temp cut':'temp');
+      },
       ev=>{line.remove();document.body.classList.remove('linking');
-        const over=document.elementFromPoint(ev.clientX,ev.clientY)?.closest('[data-bar],[data-task]');
-        if(over)makeLink(id,+(over.dataset.bar||over.dataset.task),dot==='end'?'after':'with')});
+        if(ev.type==='pointercancel')return;
+        const over=target(ev);
+        if(over)makeLink(id,+(over.dataset.bar||over.dataset.task),kind);
+        else detachFromDot(id,kind)});
     return;
   }
   const stage=isStage(t),resize=e.target.hasAttribute('data-resize'),x0=e.clientX,s0=t.s,e0=t.e;
