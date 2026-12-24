@@ -681,12 +681,26 @@ function makeLink(from,to,mode){
   if(!canLink(from,to))return toast('Так получится замкнутый круг, связь не создана',false);
   taskRequest(to,'/links',{type:mode==='after'?'AFTER':'WITH',other:from},'POST').then(()=>toast(mode==='after'?'Связь создана':'Параллельная связь создана')).catch(serverFailure);
 }
+/* Предыдущая задача того же уровня — кандидат в связь по умолчанию */
+const previousForLink=t=>{
+  const list=proj().tasks,idx=list.indexOf(t);if(idx<1)return null;
+  const before=list.slice(0,idx);
+  const same=before.filter(o=>(o.parent??null)===(t.parent??null)&&canLink(o.id,t.id));
+  if(same.length)return same.at(-1);
+  const any=before.filter(o=>canLink(o.id,t.id));
+  return any.at(-1)||null;
+};
 function setMode(mode){
   const t=task(sel);if(t.mode===mode)return;
   if(mode==='date'){setServerLinks(sel,'date',[],iso(t.s)).catch(serverFailure);return}
-  if(!t.deps.length){toast('Сначала выберите задачу для связи',false);return}
-  if(mode==='with')t.deps=t.deps.slice(0,1);
-  setServerLinks(sel,mode,t.deps,iso(t.s)).catch(serverFailure);
+  let deps=t.deps.slice();
+  if(mode==='with')deps=deps.slice(0,1);
+  if(!deps.length){
+    /* связи ещё нет — тип переключаем на предыдущую задачу того же уровня */
+    const prev=previousForLink(t);if(prev)deps=[prev.id];
+  }
+  if(!deps.length){t.mode=mode;renderPanel();return} /* выбрать предшественника вручную */
+  setServerLinks(sel,mode,deps,iso(t.s)).catch(serverFailure);
 }
 function toggleDone(id){
   const t=task(id),done=t.done!==100;
