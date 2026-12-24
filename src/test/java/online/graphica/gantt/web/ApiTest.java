@@ -89,6 +89,7 @@ class ApiTest {
         send(key, post("/api/projects"), "{\"name\":\"Порядок\"}").andExpect(status().isCreated());
         send(key, post("/api/projects/1/tasks"), TASK).andExpect(status().isCreated());
         send(key, post("/api/projects/1/tasks"), TASK).andExpect(status().isCreated());
+        send(key, post("/api/projects/1/tasks"), TASK).andExpect(status().isCreated());
         send(key, put("/api/projects/1/tasks/3/position"), "{\"beforeId\":1}")
                 .andExpect(jsonPath("$.tasks[0].id").value(3))
                 .andExpect(jsonPath("$.tasks[1].id").value(1));
