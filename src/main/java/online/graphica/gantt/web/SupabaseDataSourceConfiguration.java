@@ -29,6 +29,9 @@ class SupabaseDataSourceConfiguration {
         source.setPassword(password);
         source.setMaximumPoolSize(3);
         source.setConnectionTimeout(10_000);
+        // Ленивая инициализация: приложение стартует, даже если база недоступна.
+        // Ошибка подключения всплывёт при первом запросе и будет видна в логах/диагностике.
+        source.setInitializationFailTimeout(-1);
         return source;
     }
 
