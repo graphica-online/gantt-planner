@@ -29,24 +29,33 @@ class JdbcWorkspaceRepository extends WorkspaceStore implements AssetStore {
     private final WorkspaceCodec codec;
     private final AssetService assetService;
     private final JsonMapper mapper;
+    private final SupabaseMigrations migrations;
 
     JdbcWorkspaceRepository(JdbcTemplate jdbc, TransactionTemplate transactions, WorkspaceCodec codec,
-                            AssetService assetService, JsonMapper mapper) {
+                            AssetService assetService, JsonMapper mapper, SupabaseMigrations migrations) {
         this.jdbc = jdbc;
         this.transactions = transactions;
         this.codec = codec;
         this.assetService = assetService;
         this.mapper = mapper;
+        this.migrations = migrations;
+    }
+
+    /** Применяет миграции при первом обращении к базе. */
+    private void ensureMigrated() {
+        migrations.migrate();
     }
 
     @Override Workspace find(String key) {
         checkKey(key);
+        ensureMigrated();
         Long owner = findOwner(key);
         return owner == null ? new Workspace() : load(owner);
     }
 
     @Override Workspace findOrCreate(String key) {
         checkKey(key);
+        ensureMigrated();
         return transactions.execute(status -> {
             Long owner = findOwner(key);
             if (owner == null) {
@@ -58,6 +67,7 @@ class JdbcWorkspaceRepository extends WorkspaceStore implements AssetStore {
 
     @Override void save(String key, Workspace workspace) {
         checkKey(key);
+        ensureMigrated();
         transactions.executeWithoutResult(status -> {
             Long owner = findOwner(key);
             if (owner == null) {
@@ -100,6 +110,7 @@ class JdbcWorkspaceRepository extends WorkspaceStore implements AssetStore {
 
     private Workspace travel(String key, int direction) {
         checkKey(key);
+        ensureMigrated();
         return transactions.execute(status -> {
             Long owner = findOwner(key);
             if (owner == null) {
@@ -131,6 +142,7 @@ class JdbcWorkspaceRepository extends WorkspaceStore implements AssetStore {
     @Override public AssetRecord createAsset(String ownerKey, String objectPath, String mimeType,
                                               long size, String kind) {
         checkKey(ownerKey);
+        ensureMigrated();
         return transactions.execute(status -> {
             Long owner = findOwner(ownerKey);
             if (owner == null) {
@@ -144,6 +156,7 @@ class JdbcWorkspaceRepository extends WorkspaceStore implements AssetStore {
 
     @Override public AssetRecord findAsset(String ownerKey, long id) {
         checkKey(ownerKey);
+        ensureMigrated();
         Long owner = findOwner(ownerKey);
         if (owner == null) {
             return null;
@@ -154,6 +167,7 @@ class JdbcWorkspaceRepository extends WorkspaceStore implements AssetStore {
 
     @Override public List<AssetRecord> assetsForOwner(String ownerKey) {
         checkKey(ownerKey);
+        ensureMigrated();
         Long owner = findOwner(ownerKey);
         return owner == null ? List.of() : assetRows("where a.owner_id = ? and a.deleted_at is null", owner);
     }
