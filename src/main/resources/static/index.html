@@ -77,6 +77,9 @@ svg{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
 .task:hover u{background:linear-gradient(var(--c),var(--c)) center/3px 12px no-repeat}
 
 .cards{flex:1;overflow:auto;padding:4px 32px 32px;display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px;align-content:start}
+.down{max-width:520px;margin:64px auto;padding:0 24px;text-align:center;display:flex;flex-direction:column;gap:12px;align-items:center}
+.down h1{font-size:22px;margin:0}
+.down p{color:var(--muted);margin:0;line-height:1.5}
 .card{border:1px solid var(--line);border-radius:12px;padding:18px;text-align:left;background:var(--bg);box-shadow:0 1px 3px rgba(0,0,0,.04);transition:.15s}
 .card:hover{box-shadow:var(--shadow);transform:translateY(-2px)}
 .card h3{display:flex;align-items:center;gap:8px;font-size:16px}
@@ -248,7 +251,7 @@ let uid=100;
 let projects=[];
 let settings={theme:'light',holidays:true,workDefault:false};
 let view=1, sel=null, zoom='day', target=null, modal=null, fresh=null;
-let serverMode=false, serverRevision=0, serverCanUndo=false, serverCanRedo=false, serverDraft=null;
+let serverMode=false, serverDown=false, serverRevision=0, serverCanUndo=false, serverCanRedo=false, serverDraft=null;
 const OWNER_KEY='gantt-owner-key-v1', serverTimers=new Map(), holidayRequests=new Set();
 let ownerKey='';
 try{ownerKey=localStorage.getItem(OWNER_KEY)||''}catch(e){}
@@ -387,7 +390,14 @@ function renderProject(){
   const chart=document.querySelector('.chart');
   if(scroll){chart.scrollLeft=scroll[0];chart.scrollTop=scroll[1]}else chart.scrollLeft=Math.max(0,x(s.a)-40);
 }
-function render(){applyTheme();projects.forEach(schedule);if(view&&!proj())view=0;renderSide();view?renderProject():renderOverview();save()}
+function render(){applyTheme();if(serverDown){renderDown();return}projects.forEach(schedule);if(view&&!proj())view=0;renderSide();view?renderProject():renderOverview();save()}
+/* Сервер не отвечает: сроки не считаются в браузере, показываем ошибку */
+function renderDown(){
+  $('panel').classList.remove('open');renderSide();
+  $('main').innerHTML=`<div class="down"><h1>Сервер недоступен</h1>
+    <p>Проекты, сроки и связи хранятся и считаются на сервере. Сейчас он не отвечает, поэтому данные не загружены и ничего не сохраняется.</p>
+    <button class="btn primary" data-act="retry">${ic('_Redo')}Повторить</button></div>`;
+}
 
 /* ---------- Панель задачи ---------- */
 const option=(o,cur)=>`<option value="${o.id}" ${o.id===cur?'selected':''}>${esc(o.name)}</option>`;
@@ -549,7 +559,7 @@ function fromApiProject(p){
 function updateUid(){uid=Math.max(100,...projects.flatMap(p=>p.tasks.map(t=>t.id)),...projects.map(p=>p.id))+1}
 function applyWorkspace(data,preferred=view){
   projects=(data.projects||[]).map(fromApiProject).sort((a,b)=>(a.position??0)-(b.position??0));
-  serverRevision=data.revision||0;serverCanUndo=!!data.canUndo;serverCanRedo=!!data.canRedo;serverMode=true;
+  serverRevision=data.revision||0;serverCanUndo=!!data.canUndo;serverCanRedo=!!data.canRedo;serverMode=true;serverDown=false;
   if(preferred&&byId(preferred))view=preferred;else if(!byId(view))view=projects[0]?.id||0;
   if(sel&&!task(sel))sel=null;
   updateUid();holCacheClear();all();
@@ -648,7 +658,7 @@ function initServer(){
     applyWorkspace(data,0);
     if(!data.persistent)toast('Данные хранятся в памяти сервера и не сохраняются после перезапуска',false);
     return true;
-  }).catch(()=>{serverMode=false;projects=[];all();toast('Сервер недоступен. Запустите приложение и обновите страницу.',false);return false});
+  }).catch(()=>{serverDown=true;serverMode=false;projects=[];sel=null;modal=null;renderDown();toast('Сервер недоступен. Запустите приложение и обновите страницу.',false);return false});
 }
 let timer;
 function toast(text,canUndo=true){
@@ -695,12 +705,14 @@ function setMode(mode){
   if(mode==='date'){setServerLinks(sel,'date',[],iso(t.s)).catch(serverFailure);return}
   let deps=t.deps.slice();
   if(mode==='with')deps=deps.slice(0,1);
+  const had=t.deps.length>0;
   if(!deps.length){
     /* связи ещё нет — тип переключаем на предыдущую задачу того же уровня */
     const prev=previousForLink(t);if(prev)deps=[prev.id];
   }
   if(!deps.length){t.mode=mode;renderPanel();return} /* выбрать предшественника вручную */
-  setServerLinks(sel,mode,deps,iso(t.s)).catch(serverFailure);
+  /* новая связь ставит задачу по умолчанию, у существующей связи дату сохраняем как отступ */
+  setServerLinks(sel,mode,deps,had?iso(t.s):null).catch(serverFailure);
 }
 function toggleDone(id){
   const t=task(id),done=t.done!==100;
@@ -786,6 +798,7 @@ document.addEventListener('click',e=>{
   else if(el=q('icon')){serverModal(projectRequest(byId(modal.id),{icon:el.dataset.icon})).catch(serverFailure)}
   else if(el=q('act')){
     const a=el.dataset.act;
+    if(a==='retry'){serverDown=false;initServer();return}
     if(a==='newp'){serverCreateProject();return}
     if(a==='newt'){sel=null;renderPanel();openNew()}
     if(a==='create')createTask();
