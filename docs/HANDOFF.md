@@ -109,9 +109,53 @@ API и команды запуска описаны в `README.md`. Нужна J
 
 ## 11. Что осталось
 
-1. Слияние ветки в `main` и выкладка — только с разрешения владельца.
-2. Настроить Supabase на Vercel (`APP_STORAGE=supabase`, `SUPABASE_*`) и проверить миграцию на живой базе.
+1. ~~Слияние ветки в `main` и выкладка~~ — **сделано** (PR #1, merge-коммит `188a382`, см. раздел 12).
+2. ~~Настроить Supabase на Vercel и проверить миграцию на живой базе~~ — **сделано** (см. раздел 12).
 3. Прогнать `sh mvnw test` на машине с Java 21 (в песочнице Java нет, сборку и тесты проверяет Vercel).
 4. Вложения-документы к задаче (сейчас только ссылки и обложки).
 5. Тёмная тема и мобильный вид — глазами владельца.
 6. Ссылка восстановления доступа при потере ключа посетителя.
+
+## 12. Supabase на Vercel: настройка, оптимизация задержек, слияние в `main`
+
+**Дата:** 23.12.2026. **Ветка:** `arena/bd9e31b5-gantt-planner` → смержена в `main` (PR #1, merge-коммит `188a382`).
+
+### 12.1. Настройка Supabase
+- Проект Supabase `qkkspybacoymtmufntjn` (организация `ggsxslabmcvmacrcrtxj`, регион `eu-west-1`, PostgreSQL 17.12).
+- Приватный bucket `gantt-private` для обложек.
+- Переменные окружения Vercel (все targets, тип `sensitive`):
+  - `APP_STORAGE=supabase`
+  - `SUPABASE_URL`
+  - `SUPABASE_SERVICE_ROLE_KEY`
+  - `SUPABASE_STORAGE_BUCKET=gantt-private`
+  - `SUPABASE_DB_URL=jdbc:postgresql://aws-1-eu-west-1.pooler.supabase.com:5432/postgres`
+  - `SUPABASE_DB_USER=postgres.qkkspybacoymtmufntjn`
+  - `SUPABASE_DB_PASSWORD`
+- Pooler: session `:5432`; transaction `:6543` требует `?prepareThreshold=0`; direct — IPv6, не подходит.
+
+### 12.2. Проблема задержек и решение
+- **Корень:** география — функции Vercel были в США, БД Supabase в Ирландии (`eu-west-1`); каждый round-trip ~150–200 мс, а операций много.
+- **Решение 1 — батчинг записи** (`72cbc10`): `writeProjects()` переписан на пакетные `batchUpdate` (INSERT/UPDATE) вместо запроса на каждую строку.
+- **Решение 2 — регион функций Лондон** (сделано владельцем в настройках Vercel): `serverlessFunctionRegion: lhr1`, `functionDefaultRegions: [lhr1]`. Лондон рядом с Ирландией.
+- **Результат:** подтверждено владельцем — ускорение примерно в 10 раз.
+
+### 12.3. Аудит сохранения полей
+Проверены все поля интерфейса на сохранение сразу (без кнопки «Сохранить/Готово»):
+- Цвет задачи/проекта, значок, ссылки, обложка (uncover), рабочие дни — PATCH сразу (`serverModal`/`taskDetails`/`projectRequest`).
+- Имя/описание — на `change` (потеря фокуса).
+- Прогресс, crop zoom — debounce 350 мс (`queueServerPatch`).
+- Вывод: все поля сохраняются сразу; отдельного бага с цветом не найдено.
+
+### 12.4. Очистка
+- Удалён временный `DiagController` (`/api/diag`) — был нужен для отладки подключения к Supabase.
+
+### 12.5. Слияние и production
+- PR #1 смержен в `main` (merge-коммит `188a382`).
+- Vercel-деплой production: **success**.
+- Production-домен: `https://gantt-planner-ten.vercel.app` — теперь с Supabase, батчингом и регионом Лондон.
+
+### 12.6. Подводные камни (добавить в раздел 8)
+- Песочница не имеет доступа к внешним URL (только github/pypi/npm) — проверять сайт только в браузере владельца.
+- Java в песочнице нет — `sh mvnw test` не запускался; сборку и тесты проверяет Vercel.
+- Превью-URL закрыт Deployment Protection (SSO); production открыт.
+- `vercel.create_env_var` с `type: secret` → 400; использовать `sensitive`/`encrypted`.
