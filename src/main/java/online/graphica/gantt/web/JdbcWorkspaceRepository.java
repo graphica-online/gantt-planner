@@ -5,6 +5,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -248,40 +249,57 @@ class JdbcWorkspaceRepository extends WorkspaceStore implements AssetStore {
 
     private void writeProjects(Long owner, Workspace workspace) {
         jdbc.update("delete from projects where owner_id = ?", owner);
+        // Собираем строки и отправляем пакетами: один round-trip на тип таблицы
+        // вместо отдельного запроса на каждую строку.
+        List<Object[]> projectRows = new ArrayList<>();
+        List<Object[]> taskRows = new ArrayList<>();
+        List<Object[]> dependencyRows = new ArrayList<>();
+        List<Object[]> urlRows = new ArrayList<>();
+        List<Object[]> parentRows = new ArrayList<>();
         int projectPosition = 0;
         for (var entry : workspace.projects().entrySet()) {
+            int projectId = entry.getKey();
             Project project = entry.getValue();
-            jdbc.update("insert into projects(id, owner_id, position, name, description, workdays_only, color, icon, "
-                    + "cover_asset_id, cover_crops, next_task_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    entry.getKey(), owner, projectPosition++, project.getName(), project.getDescription(),
+            projectRows.add(new Object[]{projectId, owner, projectPosition++, project.getName(), project.getDescription(),
                     project.isWorkdaysOnly(), project.getColor(), project.getIcon(), project.getCoverAssetId(),
-                    json(project.getCoverCrops()), project.getNextId());
+                    json(project.getCoverCrops()), project.getNextId()});
             int taskPosition = 0;
             for (var task : project.getTasks()) {
-                jdbc.update("insert into tasks(project_id, task_id, position, name, chosen_start, duration, progress, "
-                        + "progress_before_done, link_type, lag, parent_task_id, color, description, cover_asset_id, "
-                        + "cover_crops, start_date, end_date) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        entry.getKey(), task.getId(), taskPosition++, task.getName(), task.getChosenStart(),
+                taskRows.add(new Object[]{projectId, task.getId(), taskPosition++, task.getName(), task.getChosenStart(),
                         task.getDuration(), task.getProgress(), task.getProgressBeforeDone(), task.getLinkType().name(),
                         task.getLag(), null, task.getColor(), task.getDescription(), task.getCoverAssetId(),
-                        json(task.getCoverCrops()), task.getStart(), task.getEnd());
+                        json(task.getCoverCrops()), task.getStart(), task.getEnd()});
                 int linkPosition = 0;
                 for (Integer predecessor : task.getPredecessors()) {
-                    jdbc.update("insert into task_dependencies(project_id, task_id, predecessor_id, position) values (?, ?, ?, ?)",
-                            entry.getKey(), task.getId(), predecessor, linkPosition++);
+                    dependencyRows.add(new Object[]{projectId, task.getId(), predecessor, linkPosition++});
                 }
                 int urlPosition = 0;
                 for (String url : task.getUrls()) {
-                    jdbc.update("insert into task_urls(project_id, task_id, position, url) values (?, ?, ?, ?)",
-                            entry.getKey(), task.getId(), urlPosition++, url);
+                    urlRows.add(new Object[]{projectId, task.getId(), urlPosition++, url});
                 }
-            }
-            for (var task : project.getTasks()) {
                 if (task.getParentId() != null) {
-                    jdbc.update("update tasks set parent_task_id = ? where project_id = ? and task_id = ?",
-                            task.getParentId(), entry.getKey(), task.getId());
+                    parentRows.add(new Object[]{task.getParentId(), projectId, task.getId()});
                 }
             }
+        }
+        if (!projectRows.isEmpty()) {
+            jdbc.batchUpdate("insert into projects(id, owner_id, position, name, description, workdays_only, color, icon, "
+                    + "cover_asset_id, cover_crops, next_task_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", projectRows);
+        }
+        if (!taskRows.isEmpty()) {
+            jdbc.batchUpdate("insert into tasks(project_id, task_id, position, name, chosen_start, duration, progress, "
+                    + "progress_before_done, link_type, lag, parent_task_id, color, description, cover_asset_id, "
+                    + "cover_crops, start_date, end_date) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", taskRows);
+        }
+        if (!dependencyRows.isEmpty()) {
+            jdbc.batchUpdate("insert into task_dependencies(project_id, task_id, predecessor_id, position) values (?, ?, ?, ?)",
+                    dependencyRows);
+        }
+        if (!urlRows.isEmpty()) {
+            jdbc.batchUpdate("insert into task_urls(project_id, task_id, position, url) values (?, ?, ?, ?)", urlRows);
+        }
+        if (!parentRows.isEmpty()) {
+            jdbc.batchUpdate("update tasks set parent_task_id = ? where project_id = ? and task_id = ?", parentRows);
         }
     }
 
