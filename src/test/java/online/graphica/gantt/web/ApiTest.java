@@ -10,6 +10,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -22,6 +23,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class ApiTest {
     private static final String ANNA = "a".repeat(32);
     private static final String BORIS = "b".repeat(32);
+    private static final String VERA = "c".repeat(32);
     private static final String TASK = "{\"name\":\"A\",\"start\":\"2026-12-01\",\"duration\":3}";
 
     @Autowired
@@ -59,6 +61,42 @@ class ApiTest {
 
         send(ANNA, delete("/api/projects/1/tasks/1"), null).andExpect(jsonPath("$.tasks.length()").value(1));
         send(ANNA, delete("/api/projects/1"), null).andExpect(status().isNoContent());
+    }
+
+    @Test
+    void metadataHistoryAndCopy() throws Exception {
+        send(VERA, post("/api/projects"), "{\"name\":\"П\",\"description\":\"Описание\",\"color\":\"#FF0000\",\"icon\":\"Home02\"}")
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.color").value("#FF0000"));
+        send(VERA, post("/api/projects/1/tasks"),
+                "{\"name\":\"A\",\"start\":\"2026-12-01\",\"duration\":3,\"description\":\"Задача\",\"color\":\"#00FF00\",\"urls\":[\"https://example.com\"]}")
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.tasks[0].description").value("Задача"));
+        send(VERA, patch("/api/projects/1/tasks/1"), "{\"description\":\"Новое\",\"urls\":[]}")
+                .andExpect(jsonPath("$.tasks[0].description").value("Новое"));
+        send(VERA, post("/api/projects/1/copy"), null)
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.name").value("П (копия)"));
+        send(VERA, post("/api/workspace/undo"), null)
+                .andExpect(jsonPath("$.projects.length()").value(1));
+        send(VERA, post("/api/workspace/redo"), null)
+                .andExpect(jsonPath("$.projects.length()").value(2));
+        send(VERA, get("/api/workspace"), null)
+                .andExpect(jsonPath("$.persistent").value(false))
+                .andExpect(jsonPath("$.canRedo").value(false));
+    }
+
+    @Test
+    void moveTaskOrder() throws Exception {
+        String key = "d".repeat(32);
+        send(key, post("/api/projects"), "{\"name\":\"Порядок\"}").andExpect(status().isCreated());
+        send(key, post("/api/projects/1/tasks"), TASK).andExpect(status().isCreated());
+        send(key, post("/api/projects/1/tasks"), TASK).andExpect(status().isCreated());
+        send(key, post("/api/projects/1/tasks"), TASK).andExpect(status().isCreated());
+        send(key, put("/api/projects/1/tasks/3/position"), "{\"beforeId\":1}")
+                .andExpect(jsonPath("$.tasks[0].id").value(3))
+                .andExpect(jsonPath("$.tasks[1].id").value(1));
+        send(key, put("/api/projects/1/tasks/3/position"), "{\"beforeId\":null}")
+                .andExpect(jsonPath("$.tasks[2].id").value(3));
+        send(key, put("/api/projects/1/tasks/3/position"), "{\"beforeId\":999}")
+                .andExpect(status().isBadRequest());
     }
 
     @Test

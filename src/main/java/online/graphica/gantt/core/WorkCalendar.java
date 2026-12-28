@@ -4,8 +4,10 @@ import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.MonthDay;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -45,6 +47,24 @@ public class WorkCalendar {
         boolean weekend = (date.getDayOfWeek() == DayOfWeek.SATURDAY
                 || date.getDayOfWeek() == DayOfWeek.SUNDAY) && !WORKING_SATURDAYS.contains(date);
         return weekend || isHoliday(date);
+    }
+
+    /** Праздники для показа в интерфейсе: их не нужно дублировать в JavaScript. */
+    public List<LocalDate> holidays(int year) {
+        if (year < 2000 || year > 2100) {
+            throw new PlannerException("Год должен быть между 2000 и 2100");
+        }
+        List<LocalDate> result = new ArrayList<>();
+        for (LocalDate date = LocalDate.of(year, 1, 1); date.getYear() == year; date = date.plusDays(1)) {
+            if (isHoliday(date)) {
+                result.add(date);
+            }
+        }
+        return result;
+    }
+
+    public List<LocalDate> workingSaturdays() {
+        return new ArrayList<>(WORKING_SATURDAYS);
     }
 
     /** Сама дата, если она рабочая, иначе ближайшая рабочая после неё. */

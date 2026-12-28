@@ -111,6 +111,28 @@ class CoreTest {
         check("связь убрана", p.task(after).getLinkType() == LinkType.DATE);
     }
 
+    @Test
+    void copyAndOrder() {
+        Project p = new Project("Исходный");
+        p.setDescription("Описание проекта");
+        p.setColor("#FF0000");
+        int a = p.addTask("A", d("2026-12-01"), 3).getId();
+        int b = p.addTask("B", d("2026-12-01"), 2).getId();
+        p.linkAfter(b, a);
+        p.task(a).setDescription("Описание задачи");
+        p.task(a).setUrls(List.of("https://example.com"));
+        p.task(a).setColor("#00FF00");
+        int c = p.addTask("C", d("2026-12-02"), 1, a, null).getId();
+        check("порядок после A", p.numbered().keySet().toString().equals("[1, 2, 3]"));
+        Project copy = p.copy();
+        check("копия названия", copy.getName().equals("Исходный"));
+        check("копия описания", copy.getDescription().equals("Описание проекта"));
+        check("копия цвета", copy.getColor().equals("#FF0000"));
+        check("копия ссылок", copy.task(a).getUrls().equals(List.of("https://example.com")));
+        check("копия связей", copy.task(b).getPredecessors().contains(a));
+        check("копия не меняет исходник", p.getTasks().size() == 3 && c == 3);
+    }
+
     /* Много случайных действий: ядро должно либо выполнить, либо отказать, но не сломаться. */
     @Test
     void randomActions() {
@@ -133,6 +155,31 @@ class CoreTest {
         int a = p.addTask("A", d("2026-12-01"), 3).getId();
         check("конец в далёком будущем", refused(() -> p.setEndDate(a, d("+999999-01-01"))));
         check("начало в далёком прошлом", refused(() -> p.setStartDate(a, d("1000-01-01"))));
+    }
+
+    @Test
+    void moveTaskOrder() {
+        Project p = new Project("Порядок");
+        int a = p.addTask("A", d("2026-12-01"), 2).getId();
+        int b = p.addTask("B", d("2026-12-03"), 2).getId();
+        int c = p.addTask("C", d("2026-12-05"), 2).getId();
+        check("порядок по умолчанию", ids(p).equals(List.of(a, b, c)));
+
+        p.moveTask(c, a);
+        check("в начало", ids(p).equals(List.of(c, a, b)));
+
+        p.moveTask(a, null);
+        check("в конец", ids(p).equals(List.of(c, b, a)));
+
+        int stage = p.addTask("Этап", d("2026-12-01"), 2).getId();
+        int sub = p.addTask("Подзадача", d("2026-12-01"), 1).getId();
+        p.moveToStage(sub, stage);
+        check("чужой уровень запрещён", refused(() -> p.moveTask(sub, a)));
+        check("подзадача осталась в этапе", p.task(sub).getParentId() == stage);
+    }
+
+    private static List<Integer> ids(Project p) {
+        return p.getTasks().stream().map(Task::getId).toList();
     }
 
     private static void act(Project p, Random r, LocalDate base) {
